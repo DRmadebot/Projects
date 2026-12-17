@@ -4,5 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-reqwest = "0.12"
+reqwest = { version = "0.12", features = ["stream"] }
 tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time"] }
+futures-util = "0.3"
+indicatif = "0.18"
