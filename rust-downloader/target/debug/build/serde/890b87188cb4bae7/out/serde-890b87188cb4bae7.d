@@ -1,0 +1,14 @@
+D:\Projects\rust-downloader\target\debug\build\serde/890b87188cb4bae7\out\serde-890b87188cb4bae7.d: C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs D:\Projects\rust-downloader\target\debug\build\serde/4fde47a3b04bf9d6\out/private.rs
+
+D:\Projects\rust-downloader\target\debug\build\serde/890b87188cb4bae7\out\libserde-890b87188cb4bae7.rlib: C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs D:\Projects\rust-downloader\target\debug\build\serde/4fde47a3b04bf9d6\out/private.rs
+
+D:\Projects\rust-downloader\target\debug\build\serde/890b87188cb4bae7\out\libserde-890b87188cb4bae7.rmeta: C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs D:\Projects\rust-downloader\target\debug\build\serde/4fde47a3b04bf9d6\out/private.rs
+
+C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\lib.rs:
+C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\integer128.rs:
+C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\mod.rs:
+C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\de.rs:
+C:\Users\Daksh\ Rishi\.cargo\registry\src\index.crates.io-1949cf8c6b5b557f\serde-1.0.230\src\private\ser.rs:
+D:\Projects\rust-downloader\target\debug\build\serde/4fde47a3b04bf9d6\out/private.rs:
+
+# env-dep:OUT_DIR=D:\\Projects\\rust-downloader\\target\\debug\\build\\serde/4fde47a3b04bf9d6\\out
