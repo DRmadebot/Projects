@@ -1,10 +1,11 @@
 use std::fs::OpenOptions;
 use std::io::Write;
 
-fn main() {
+#[tokio::main]
+async fn main() {
     let v: Vec<String> = std::env::args().collect();
     match v.get(1) {
-        Some(url) => match check_url(url) {
+        Some(url) => match check_url(url).await {
             Ok(()) => println!("Download Successful"),
             Err(e) => println!("Error: {}", e),
         },
@@ -12,11 +13,12 @@ fn main() {
     }
 }
 
-fn check_url(url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let client = reqwest::blocking::Client::new();
-    let response = client.get(url).send()?.error_for_status()?;
 
-    let body = response.bytes()?;
+async fn check_url(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let client = reqwest::Client::new();
+    let response = client.get(url).send().await?.error_for_status()?;
+
+    let body = response.bytes().await?;
 
     let file_name = extract_file_name(url).ok_or_else(|| {
         std::io::Error::new(
