@@ -1,21 +1,41 @@
 use futures_util::StreamExt;
-use indicatif::{ProgressBar, ProgressStyle};
+use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use std::fs::OpenOptions;
 use std::io::Write;
 
 #[tokio::main]
 async fn main() {
-    let v: Vec<String> = std::env::args().collect();
-    match v.get(1) {
-        Some(url) => match check_url(url).await {
-            Ok(()) => println!("Download Successful"),
-            Err(e) => println!("Error: {}", e),
-        },
-        None => println!("Usage: rust-downloader <URL>"),
+    let urls: Vec<String> = std::env::args().skip(1).collect();
+
+    let num_args = urls.len();
+
+    let mut handles = Vec::new();
+
+    let multi = MultiProgress::new();
+
+    if num_args < 1 {
+        println!("Usage: rust-downloader <URL>");
+    } else {
+        for url in urls {
+            let multi = multi.clone();
+
+            let handle = tokio::spawn(async move { check_url(&url, multi).await });
+            handles.push(handle);
+        }
+    }
+    for handle in handles {
+        match handle.await {
+            Ok(Ok(())) => println!("Download Successful"),
+            Ok(Err(e)) => println!("Download Failed. Error : {}", e),
+            Err(err) => println!("Tokio task failed or cancelled. Error : {}", err),
+        }
     }
 }
 
-async fn check_url(url: &str) -> Result<(), Box<dyn std::error::Error>> {
+async fn check_url(
+    url: &str,
+    multi_bar: MultiProgress,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let client = reqwest::Client::new();
     let response = client.get(url).send().await?.error_for_status()?;
     let total_size: Option<u64> = response.content_length();
@@ -24,6 +44,7 @@ async fn check_url(url: &str) -> Result<(), Box<dyn std::error::Error>> {
         Some(size) => ProgressBar::new(size),
         None => ProgressBar::new_spinner(),
     };
+    let pb = multi_bar.add(pb);
 
     let ps = match total_size {
         Some(_size) => ProgressStyle::with_template(
