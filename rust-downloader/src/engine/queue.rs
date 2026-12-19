@@ -1,12 +1,14 @@
+use super::downloader::download_file;
+use crate::utils::extract_file_name;
+use indicatif::MultiProgress;
+use std::path::Path;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
-use indicatif::MultiProgress;
-
-use super::downloader::check_url;
 
 const WORKER_COUNT: usize = 4;
 
 pub async fn process_downloads(urls: Vec<String>) {
+    let client = reqwest::Client::new();
     let mut handles = Vec::new();
 
     let multi = MultiProgress::new();
@@ -26,6 +28,7 @@ pub async fn process_downloads(urls: Vec<String>) {
     for worker_id in 0..WORKER_COUNT {
         let worker_receiver = Arc::clone(&receiver);
         let worker_multi = multi.clone();
+        let worker_client = client.clone();
         let worker_handle = tokio::spawn(async move {
             loop {
                 let url = {
@@ -33,18 +36,31 @@ pub async fn process_downloads(urls: Vec<String>) {
                     rc.recv().await
                 };
                 match url {
-                    Some(s) => match check_url(&s, worker_multi.clone()).await {
-                        Ok(_) => {
-                            let _ = worker_multi.println(format!(
-                                "Worker {}: Download successful: {}",
-                                worker_id, s
-                            ));
+                    Some(s) => {
+                        let file_name = match extract_file_name(&s) {
+                            Some(name) => name,
+                            None => {
+                                let _ = worker_multi.println(format!(
+                                    "Worker {}: Failed {}: could not determine filename",
+                                    worker_id, s
+                                ));
+                                continue;
+                            }
+                        };
+                        let dest = Path::new(file_name);
+                        match download_file(&worker_client, &s, dest, worker_multi.clone()).await {
+                            Ok(_) => {
+                                let _ = worker_multi.println(format!(
+                                    "Worker {}: Download successful: {}",
+                                    worker_id, s
+                                ));
+                            }
+                            Err(e) => {
+                                let _ = worker_multi
+                                    .println(format!("Worker {}: Failed {}: {}", worker_id, s, e));
+                            }
                         }
-                        Err(e) => {
-                            let _ = worker_multi
-                                .println(format!("Worker {}: Failed {}: {}", worker_id, s, e));
-                        }
-                    },
+                    }
                     None => break,
                 }
             }

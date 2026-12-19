@@ -1,0 +1,103 @@
+RUST-DOWNLOADER MANUAL CHECKS (PowerShell)
+==========================================
+
+Run from D:\Projects\rust-downloader
+
+IMPORTANT: files are saved in the current folder and existing files are never
+overwritten (create_new). Run this cleanup before re-running a check:
+
+    mkdir scratch -Force; cd scratch
+
+Then use "cargo run --manifest-path ..\Cargo.toml -- <URLs>" from inside
+scratch\, or just delete the downloaded files between runs. The commands below
+assume you run from the project root with plain "cargo run --"; delete old
+files first (e.g. dummy.pdf, 1024, 20).
+
+
+------------------------------------------------------------------
+CHECK 1: Single small file (basic success)
+Expect: dummy.pdf created, "Download successful" line.
+------------------------------------------------------------------
+cargo run -- "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
+
+
+------------------------------------------------------------------
+CHECK 2: Overwrite protection
+Run CHECK 1 a second time WITHOUT deleting dummy.pdf.
+Expect: "Failed ...: File exists" error, original file untouched.
+------------------------------------------------------------------
+cargo run -- "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
+
+
+------------------------------------------------------------------
+CHECK 3: URL with no filename (your new 5.1b code)
+Expect: "Failed ...: could not determine filename" for BOTH URLs,
+no request made, program exits cleanly.
+------------------------------------------------------------------
+cargo run -- "https://example.com/" "https://example.com/files/"
+
+
+------------------------------------------------------------------
+CHECK 4: HTTP error status (404) does not stop other downloads
+Expect: one Failed line for the 404, the other URL still succeeds
+(file named "1024").
+------------------------------------------------------------------
+cargo run -- "https://httpbin.org/status/404" "https://httpbin.org/bytes/1024"
+
+
+------------------------------------------------------------------
+CHECK 5: Unknown size (spinner instead of progress bar)
+httpbin /stream/20 has no Content-Length. Expect a spinner, file "20".
+------------------------------------------------------------------
+cargo run -- "https://httpbin.org/stream/20"
+
+
+------------------------------------------------------------------
+CHECK 6: Invalid / unreachable URL
+Expect: a Failed line with a connection/URL error, no panic.
+------------------------------------------------------------------
+cargo run -- "https://this-domain-does-not-exist-12345.invalid/file.zip"
+
+
+------------------------------------------------------------------
+CHECK 7: Concurrency limit (WORKER_COUNT = 4)
+Six URLs, so at most 4 bars at once; the last two start when a worker frees up.
+Large files: press Ctrl+C when satisfied, then delete the partial files.
+------------------------------------------------------------------
+cargo run -- `
+  "https://cdn.truefilesize.com/test/test-500mb.bin" `
+  "https://cdn.truefilesize.com/test/test-1gb.bin" `
+  "https://httpbin.org/bytes/1024" `
+  "https://httpbin.org/bytes/2048" `
+  "https://httpbin.org/bytes/4096" `
+  "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.pdf"
+
+Tip: temporarily set WORKER_COUNT to 1, then 2, and re-run to see the
+limit change (sequential, then 2 at a time). Restore it to 4 afterwards.
+
+
+------------------------------------------------------------------
+CHECK 8: Known limitation (expected to misbehave, do not "fix" yet)
+Query string becomes part of the filename, which is invalid on Windows.
+Expect a Failed line about an invalid filename. Tracked for Phase 7/8.
+------------------------------------------------------------------
+cargo run -- "https://httpbin.org/bytes/512?seed=1"
+
+
+------------------------------------------------------------------
+CHECK 9: No arguments
+Expect the usage message and a clean exit.
+------------------------------------------------------------------
+cargo run
+
+
+------------------------------------------------------------------
+CLEANUP (after testing)
+------------------------------------------------------------------
+Remove-Item dummy.pdf, 1024, 2048, 4096, 20, test-500mb.bin, test-1gb.bin -ErrorAction SilentlyContinue
+
+
+------------------------------------------------------------------
+ALWAYS FINISH WITH
+------------------------------------------------------------------
+.\check.ps1
