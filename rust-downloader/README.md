@@ -59,7 +59,7 @@ cargo build --release
 
 ### Usage
 
-Pass one or more URLs. Files are saved to the current directory, named after the last segment of the URL.
+Pass one or more URLs. Up to 4 download at once. Files are saved to the current directory, named after the last segment of the URL.
 
 ```powershell
 cargo run --release -- <URL> [URL...]
@@ -93,10 +93,10 @@ flowchart LR
     E --> F[Shared MultiProgress]
 ```
 
-1. The producer task reads the URLs and sends them into a bounded Tokio MPSC channel, then drops the sender so the channel closes.
-2. A fixed number of worker tasks share the single receiver through `Arc<Mutex<Receiver>>`.
+1. The producer task takes the URLs and sends them into a bounded Tokio MPSC channel, then drops the sender so the channel closes.
+2. Four worker tasks share the single receiver through `Arc<Mutex<Receiver>>`.
 3. Each worker locks the receiver just long enough to take the next URL, releases the lock, then downloads.
-4. A worker exits when the channel is closed and empty. `main` awaits every task before the process ends.
+4. A worker exits when the channel is closed and empty. `process_downloads` awaits every task before returning.
 
 ### Design decisions
 
@@ -107,24 +107,23 @@ flowchart LR
 | Receiver lock is released before the download starts | Holding the mutex during a download would serialize every worker and defeat the pool. |
 | `Arc<Mutex<_>>` around the receiver | Tokio's MPSC receiver is not `Clone`, so workers must share one instance. |
 | Streaming with `bytes_stream()` | Avoids loading whole files into memory. |
+| One shared `reqwest::Client` | Workers reuse its connection pool. |
 | Status messages via `MultiProgress::println` | Plain `println!` would corrupt the progress bars. |
 | `create_new(true)` when opening files | Guarantees an existing file is never overwritten. |
 
 ## Project structure
 
-The project is currently a single `src/main.rs`. Phase 5 begins by splitting it into modules with clear responsibilities:
-
 ```
 src/
-├── main.rs            # entry point and wiring
-├── cli/               # argument handling, user-facing output
-├── engine/
-│   ├── downloader.rs  # HTTP, streaming, file handling
-│   └── queue.rs       # queue and worker pool
-└── persistence/       # metadata and history (Phase 6)
+├── main.rs            # entry point: reads URLs from the command line
+├── utils.rs           # filename extraction and its unit tests
+└── engine/
+    ├── mod.rs
+    ├── downloader.rs  # HTTP, streaming, progress bar, file writing
+    └── queue.rs       # queue and worker pool
 ```
 
-A core architectural rule: the **download engine must not depend on its frontend**. It receives a destination path rather than choosing one, so the same engine can serve the CLI and the planned GUI (including a native Save As dialog).
+A design goal is that the **download engine does not depend on its frontend**: `download_file` receives a destination path rather than choosing one. Progress display still uses `indicatif` inside the engine, which will need to be separated before adding a GUI.
 
 ## Tech stack
 
@@ -153,7 +152,7 @@ Unit tests currently cover filename extraction from URLs. Integration tests agai
 - [x] **Phase 2:** Async streaming and progress bars
 - [x] **Phase 3:** Concurrent downloads
 - [x] **Phase 4:** Queue and concurrency limits
-- [ ] **Phase 5:** Pause/resume downloads (module refactor, `.part` files, HTTP Range requests)
+- [ ] **Phase 5:** Pause/resume downloads (module refactor done; `.part` files and HTTP Range requests remaining)
 - [ ] **Phase 6:** Persistent metadata and history
 - [ ] **Phase 7:** Reliability: retries, redirects, disk-space and edge cases
 - [ ] **Phase 8:** CLI polish and configuration (`clap`, output directory, custom filenames, concurrency)
@@ -162,14 +161,12 @@ Unit tests currently cover filename extraction from URLs. Integration tests agai
 
 ## Known limitations
 
-These are deliberate and tracked in the roadmap:
-
-- No pause/resume yet, and a failed download leaves a partial file behind.
+- No pause or resume. A failed download can leave a partial file, which must be deleted before retrying.
 - No retries or request timeouts.
-- Filename detection uses the last URL path segment only (no query-string or `Content-Disposition` handling).
-- A new HTTP client is created per download rather than shared.
+- The filename is the text after the last `/` in the URL. Query strings stay in the name (which can fail on Windows), `Content-Disposition` is ignored, and a URL with no path and no trailing slash is saved under the domain name.
 - File writes are synchronous inside async code.
-- Output directory, filename and worker count are not user-configurable yet.
+- The exit code does not indicate that a download failed.
+- Output directory, filename and worker count are not configurable.
 
 ## Author
 
