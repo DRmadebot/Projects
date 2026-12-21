@@ -1,4 +1,8 @@
-<h1 align="center">rust-downloader</h1>
+<p align="center">
+  <img src="docs/logo.png" alt="bytedown logo: open jaws with arrow-shaped teeth" width="200">
+</p>
+
+<h1 align="center">bytedown</h1>
 
 <p align="center">
   A concurrent command-line download manager written in Rust, built on Tokio and Reqwest.
@@ -14,14 +18,14 @@
 </p>
 
 <!-- Add a demo GIF here once recorded, e.g.:
-<p align="center"><img src="docs/demo.gif" alt="rust-downloader downloading, pausing and resuming files" width="720"></p>
+<p align="center"><img src="docs/demo.gif" alt="bytedown downloading, pausing and resuming files" width="720"></p>
 -->
 
 ---
 
 ## Overview
 
-`rust-downloader` downloads one or many files from the command line. URLs go into an async queue served by a fixed pool of four workers. While downloads run, you can type commands to list, pause, resume or cancel them.
+`bytedown` downloads one or many files from the command line. URLs go into an async queue served by a fixed pool of four workers. While downloads run, you can type commands to list, pause, resume or cancel them.
 
 The project is being built in phases as a deliberate exercise in systems-level Rust: async I/O, concurrency primitives, HTTP semantics and file handling.
 
@@ -44,8 +48,8 @@ The project is being built in phases as a deliberate exercise in systems-level R
 ### Build
 
 ```powershell
-git clone https://github.com/DRmadebot/rust-downloader.git
-cd rust-downloader
+git clone https://github.com/DRmadebot/bytedown.git
+cd bytedown
 cargo build --release
 ```
 
