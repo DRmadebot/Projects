@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::Mutex;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::watch;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DownloadStatus {
@@ -18,20 +18,20 @@ pub struct DownloadTask {
     pub id: u64,
     pub url: String,
     pub status_rx: watch::Receiver<DownloadStatus>,
-    pub command_tx: mpsc::Sender<DownloadCommand>,
+    pub control_tx: watch::Sender<DownloadControl>,
 }
 
-#[derive(Debug)]
-pub enum DownloadCommand {
-    Pause,
-    Resume,
-    Cancel,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadControl {
+    Running,
+    Paused,
+    Cancelled,
 }
 
 #[derive(Debug)]
 pub enum ManagerError {
     TaskNotFound(u64),
-    ChannelClosed(u64),
+    AlreadyCancelled(u64),
 }
 
 pub struct DownloadManager {
@@ -53,24 +53,36 @@ impl DownloadManager {
         url: String,
     ) -> (
         u64,
-        mpsc::Receiver<DownloadCommand>,
+        watch::Receiver<DownloadControl>,
         watch::Sender<DownloadStatus>,
     ) {
         let id = self.next_id;
         self.next_id += 1;
 
-        let (command_tx, command_rx) = mpsc::channel(10);
+        let (control_tx, control_rx) = watch::channel(DownloadControl::Running);
         let (status_tx, status_rx) = watch::channel(DownloadStatus::Queued);
         let task = DownloadTask {
             id,
             url,
             status_rx,
-            command_tx,
+            control_tx,
         };
 
         self.tasks.insert(id, task);
 
-        return (id, command_rx, status_tx);
+        return (id, control_rx, status_tx);
+    }
+
+    fn set_control(&self, id: u64, control: DownloadControl) -> Result<(), ManagerError> {
+        let task = self.tasks.get(&id).ok_or(ManagerError::TaskNotFound(id))?;
+
+        if *task.control_tx.borrow() == DownloadControl::Cancelled {
+            return Err(ManagerError::AlreadyCancelled(id));
+        }
+
+        task.control_tx.send_replace(control);
+
+        Ok(())
     }
 
     pub fn get_download(&self, id: u64) -> Option<&DownloadTask> {
@@ -84,29 +96,16 @@ impl DownloadManager {
         self.tasks.values().collect()
     }
 
-    pub async fn send_command(
-        &self,
-        id: u64,
-        command: DownloadCommand,
-    ) -> Result<(), ManagerError> {
-        let task = self.tasks.get(&id).ok_or(ManagerError::TaskNotFound(id))?;
-
-        task.command_tx
-            .send(command)
-            .await
-            .map_err(|_| ManagerError::ChannelClosed(id))
+    pub fn pause_download(&self, id: u64) -> Result<(), ManagerError> {
+        self.set_control(id, DownloadControl::Paused)
     }
 
-    pub async fn pause_download(&self, id: u64) -> Result<(), ManagerError> {
-        self.send_command(id, DownloadCommand::Pause).await
+    pub fn resume_download(&self, id: u64) -> Result<(), ManagerError> {
+        self.set_control(id, DownloadControl::Running)
     }
 
-    pub async fn resume_download(&self, id: u64) -> Result<(), ManagerError> {
-        self.send_command(id, DownloadCommand::Resume).await
-    }
-
-    pub async fn cancel_download(&self, id: u64) -> Result<(), ManagerError> {
-        self.send_command(id, DownloadCommand::Cancel).await
+    pub fn cancel_download(&self, id: u64) -> Result<(), ManagerError> {
+        self.set_control(id, DownloadControl::Cancelled)
     }
     pub fn get_status(&self, id: u64) -> Option<DownloadStatus> {
         self.tasks.get(&id).map(|task| *task.status_rx.borrow())
