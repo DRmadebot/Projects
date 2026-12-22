@@ -1,17 +1,20 @@
+use engine::manager::{DownloadManager, SharedDownloadManager};
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
-use engine::manager::{DownloadManager, SharedDownloadManager};
 
 mod engine;
+mod storage;
 mod utils;
 
 #[tokio::main]
-async fn main() {
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let db = storage::database::initialize_database()?;
+
     let urls: Vec<String> = std::env::args().skip(1).collect();
 
     if urls.is_empty() {
         println!("Usage: rust-downloader <URL>...");
-        return;
+        return Ok(());
     }
 
     let manager: SharedDownloadManager = Arc::new(Mutex::new(DownloadManager::new()));
@@ -28,7 +31,11 @@ async fn main() {
         }
     });
 
-    let mut download_handle = tokio::spawn(engine::queue::process_downloads(urls, manager.clone()));
+    let mut download_handle = tokio::spawn(engine::queue::process_downloads(
+        urls,
+        manager.clone(),
+        db.clone(),
+    ));
 
     loop {
         tokio::select! {
@@ -44,6 +51,7 @@ async fn main() {
             }
         }
     }
+    Ok(())
 }
 
 async fn handle_command(line: &str, manager: &SharedDownloadManager) {
@@ -60,7 +68,7 @@ async fn handle_command(line: &str, manager: &SharedDownloadManager) {
             }
         }
         [command @ ("pause" | "resume" | "cancel"), id] => {
-            let Ok(id) = id.parse::<u64>() else {
+            let Ok(id) = id.parse::<i64>() else {
                 println!("Invalid ID: {id}");
                 return;
             };
