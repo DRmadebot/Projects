@@ -1,4 +1,4 @@
-use super::manager::{DownloadControl, DownloadStatus};
+use super::manager::{DownloadControl, DownloadStatus, Progress};
 use futures_util::StreamExt;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use reqwest::Client;
@@ -7,7 +7,6 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use tokio::sync::watch;
-
 pub async fn download_file(
     client: &Client,
     url: &str,
@@ -15,6 +14,7 @@ pub async fn download_file(
     multi_bar: MultiProgress,
     mut control_rx: watch::Receiver<DownloadControl>,
     status_tx: watch::Sender<DownloadStatus>,
+    progress_tx: watch::Sender<Progress>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let parsed_url = reqwest::Url::parse(url)?;
 
@@ -109,6 +109,10 @@ pub async fn download_file(
             )?);
         }
         pb.set_position(offset);
+        progress_tx.send_replace(Progress {
+            downloaded: offset,
+            total: total_size,
+        });
         let mut stream = response.bytes_stream();
 
         let mut file = OpenOptions::new()
@@ -129,6 +133,7 @@ pub async fn download_file(
                         Some(Ok(chunk)) => {
                             file.write_all(&chunk)?;
                             pb.inc(chunk.len() as u64);
+                            progress_tx.send_modify(|p| p.downloaded += chunk.len() as u64);
                         }
                         Some(Err(error)) => {
                             return Err(error.into());

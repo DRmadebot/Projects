@@ -10,10 +10,21 @@ mod utils;
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = storage::database::initialize_database()?;
 
+    {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        storage::downloads::mark_interrupted(&conn)?;
+    }
+
     let urls: Vec<String> = std::env::args().skip(1).collect();
 
     if urls.is_empty() {
         println!("Usage: rust-downloader <URL>...");
+        return Ok(());
+    }
+
+    if urls.len() == 1 && urls[0] == "history" {
+        let conn = db.lock().map_err(|e| e.to_string())?;
+        print_history(&conn)?;
         return Ok(());
     }
 
@@ -49,6 +60,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Some(line) = line_rx.recv() => {
                 handle_command(&line, &manager).await;
             }
+        }
+    }
+    Ok(())
+}
+
+fn print_history(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
+    for record in storage::downloads::get_all_downloads(conn)? {
+        let total = record
+            .total_size
+            .map_or("?".to_string(), |total| total.to_string());
+
+        println!(
+            "{} {} {}/{} bytes {}",
+            record.id, record.status, record.downloaded_bytes, total, record.url
+        );
+
+        if let Some(error) = record.error {
+            println!("    error: {error}");
         }
     }
     Ok(())

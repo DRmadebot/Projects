@@ -1,5 +1,4 @@
 use rusqlite::{Connection, params};
-
 pub struct DownloadRecord {
     pub id: i64,
     pub url: String,
@@ -68,14 +67,42 @@ pub fn update_download_status(
     conn: &Connection,
     id: i64,
     status: &str,
-    error: Option<&str>,
-    completed_at: Option<&str>,
 ) -> Result<bool, rusqlite::Error> {
     let rows_affected = conn.execute(
         "UPDATE downloads
-         SET status = ?1, error = ?2, completed_at = ?3
-         WHERE id = ?4",
-        params![status, error, completed_at, id],
+         SET status = ?1
+         WHERE id = ?2",
+        params![status, id],
+    )?;
+
+    Ok(rows_affected > 0)
+}
+
+pub fn update_download_completion(
+    conn: &Connection,
+    id: i64,
+    completed_at: &str,
+) -> Result<bool, rusqlite::Error> {
+    let rows_affected = conn.execute(
+        "UPDATE downloads
+        SET completed_at = ?1
+        WHERE id=?2",
+        params![completed_at, id],
+    )?;
+
+    Ok(rows_affected > 0)
+}
+
+pub fn update_download_error(
+    conn: &Connection,
+    id: i64,
+    err: &str,
+) -> Result<bool, rusqlite::Error> {
+    let rows_affected = conn.execute(
+        "UPDATE downloads
+        SET error = ?1
+        WHERE id=?2",
+        params![err, id],
     )?;
 
     Ok(rows_affected > 0)
@@ -118,4 +145,13 @@ pub fn get_all_downloads(conn: &Connection) -> Result<Vec<DownloadRecord>, rusql
     })?;
 
     records.collect()
+}
+
+pub fn mark_interrupted(conn: &Connection) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE downloads
+         SET status = 'interrupted'
+         WHERE status IN ('queued', 'downloading', 'paused')",
+        [],
+    )
 }

@@ -38,6 +38,7 @@ The project is being built in phases as a deliberate exercise in systems-level R
 - **Live progress.** A bar with percentage, bytes and speed, or a spinner when the server does not report a size.
 - **Failure isolation.** A failed download is reported and the worker moves on to the next one.
 - **HTTP status checking.** Non-success responses are reported as errors.
+- **Persistent history.** Status, progress and errors are saved to SQLite and can be listed later.
 
 ## Quick start
 
@@ -61,6 +62,14 @@ Pass one or more URLs. Files are saved to the current directory, named after the
 cargo run --release -- <URL> [URL...]
 ```
 
+To list past downloads, newest first:
+
+```powershell
+cargo run --release -- history
+```
+
+History is stored in `downloads.db` in the folder you run the program from.
+
 > **Warning:** an existing file with the same name is currently overwritten. See [Known limitations](#known-limitations).
 
 ### Commands
@@ -83,6 +92,7 @@ If the program is stopped partway (for example with Ctrl+C), running it again wi
 ```mermaid
 flowchart LR
     A[CLI arguments] --> P[Producer task]
+    P -->|insert row| S[(SQLite)]
     P -->|register| M[Download manager]
     P -->|job| Q[(MPSC queue<br/>capacity 10)]
     Q --> W[4 workers]
@@ -91,12 +101,15 @@ flowchart LR
     I[Typed commands] --> M
     M -->|watch: control| D
     D -->|watch: status| M
+    D -->|watch: status, progress| B[Database monitor]
+    B --> S
 ```
 
-1. The producer registers each URL with the manager, which assigns an ID, then sends a job into a bounded Tokio MPSC channel.
+1. The producer saves each URL to the database, which assigns an ID, registers it with the manager, then sends a job into a bounded Tokio MPSC channel.
 2. Four workers share the receiver. Each takes one job, releases the lock and downloads.
 3. Commands update a `watch` channel. The downloader uses `tokio::select!` to react to it while streaming.
-4. Pausing closes the current stream. Resuming sends a new request starting from the size of the `.part` file.
+4. A monitor task per download saves progress about once a second, and saves each status change it sees.
+5. Pausing closes the current stream. Resuming sends a new request starting from the size of the `.part` file.
 
 ### Design decisions
 
@@ -109,13 +122,18 @@ flowchart LR
 | Separate OS thread for reading stdin | A pending read never blocks shutdown. |
 | `.part` files | An unfinished download is never left under its final name. |
 | One shared `reqwest::Client` | Workers reuse its connection pool. |
+| Database monitor separate from the downloader | The downloader needs no knowledge of SQLite. |
+| `spawn_blocking` for database writes | SQLite calls don't block the async threads. |
 
 ## Project structure
 
 ```
 src/
 ├── main.rs            # CLI entry point and command handling
-├── utils.rs           # filename extraction and its unit tests
+├── utils.rs           # filename extraction
+├── storage/
+│   ├── database.rs    # opens the database and creates the table
+│   └── downloads.rs   # SQL queries
 └── engine/
     ├── mod.rs
     ├── manager.rs     # download IDs, status and control channels
@@ -133,6 +151,7 @@ The aim is a download engine that any frontend can use. It is not fully separate
 | [`reqwest`](https://docs.rs/reqwest) | HTTP client with streaming response bodies |
 | [`futures-util`](https://docs.rs/futures-util) | `StreamExt` for consuming the byte stream |
 | [`indicatif`](https://docs.rs/indicatif) | Progress bars, spinners and multi-bar rendering |
+| [`rusqlite`](https://docs.rs/rusqlite) | SQLite storage for download history |
 
 ## Development
 
@@ -142,7 +161,7 @@ Run all checks (formatting, Clippy, tests, compilation):
 .\check.ps1
 ```
 
-Unit tests currently cover filename extraction from URLs.
+Unit tests cover filename extraction, the download manager's controls and the database queries (using an in-memory database).
 
 ## Roadmap
 
@@ -152,7 +171,7 @@ Unit tests currently cover filename extraction from URLs.
 - [x] **Phase 3:** Concurrent downloads
 - [x] **Phase 4:** Queue and concurrency limits
 - [x] **Phase 5:** Modular engine, download manager, pause, resume and cancel
-- [ ] **Phase 6:** Persistent metadata and history (SQLite)
+- [x] **Phase 6:** Persistent metadata and history (SQLite)
 - [ ] **Phase 7:** Reliability: file safety, retries and recovery
 - [ ] **Phase 8:** CLI polish and configuration (`clap`, adding downloads while running)
 - [ ] **Phase 9:** Testing, packaging and first release
@@ -167,6 +186,8 @@ Planned for Phase 7:
 - A leftover `.part` file may be resumed by a different URL with the same filename, or after the file has changed on the server.
 - With many URLs, those still waiting to enter the queue do not appear in `list` and cannot be controlled.
 - No retries or request timeouts.
+- Interrupted downloads are not restarted automatically.
+- Only one instance should run at a time: starting another, even for `history`, marks unfinished rows as `interrupted`.
 
 Other limitations:
 

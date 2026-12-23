@@ -13,6 +13,12 @@ pub enum DownloadStatus {
     Cancelled,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
 #[derive(Debug)]
 pub struct DownloadTask {
     pub id: i64,
