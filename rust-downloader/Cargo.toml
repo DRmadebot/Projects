@@ -9,3 +9,4 @@ tokio = { version = "1.54.2", features = ["macros", "rt-multi-thread", "time","s
 futures-util = "0.3"
 indicatif = "0.18"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+percent-encoding = "2.3.2"

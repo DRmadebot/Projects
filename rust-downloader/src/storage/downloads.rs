@@ -151,7 +151,14 @@ pub fn mark_interrupted(conn: &Connection) -> Result<usize, rusqlite::Error> {
     conn.execute(
         "UPDATE downloads
          SET status = 'interrupted'
-         WHERE status IN ('queued', 'downloading', 'paused')",
+         WHERE status IN ('queued', 'downloading')",
         [],
+    )
+}
+
+pub fn clear_download_error(conn: &Connection, id: i64) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE downloads SET error = NULL WHERE id = ?1",
+        params![id],
     )
 }

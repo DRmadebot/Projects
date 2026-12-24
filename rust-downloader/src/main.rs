@@ -1,7 +1,7 @@
 use engine::manager::{DownloadManager, SharedDownloadManager};
+use engine::queue::Request;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
-
 mod engine;
 mod storage;
 mod utils;
@@ -9,24 +9,48 @@ mod utils;
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let db = storage::database::initialize_database()?;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
 
-    {
-        let conn = db.lock().map_err(|e| e.to_string())?;
-        storage::downloads::mark_interrupted(&conn)?;
-    }
-
-    let urls: Vec<String> = std::env::args().skip(1).collect();
-
-    if urls.is_empty() {
-        println!("Usage: rust-downloader <URL>...");
-        return Ok(());
-    }
-
-    if urls.len() == 1 && urls[0] == "history" {
-        let conn = db.lock().map_err(|e| e.to_string())?;
-        print_history(&conn)?;
-        return Ok(());
-    }
+    let requests = match args.as_slice() {
+        ["history"] => {
+            let conn = db.lock().map_err(|e| e.to_string())?;
+            print_history(&conn)?;
+            return Ok(());
+        }
+        ["resume", id] => {
+            let conn = db.lock().map_err(|e| e.to_string())?;
+            storage::downloads::mark_interrupted(&conn)?;
+            vec![saved_request(&conn, id.parse()?)?]
+        }
+        pairs if !pairs.is_empty() && pairs.len() % 2 == 0 => {
+            let mut requests: Vec<Request> = Vec::new();
+            for pair in pairs.chunks(2) {
+                utils::parse_download_url(pair[0])?;
+                let dest = std::path::absolute(pair[1])?;
+                if dest.is_dir() {
+                    return Err(format!("{} is a folder; give a file name", dest.display()).into());
+                }
+                if requests.iter().any(|r| r.dest == dest) {
+                    return Err(format!("{} is used twice", dest.display()).into());
+                }
+                requests.push(Request {
+                    id: None,
+                    url: pair[0].to_string(),
+                    dest,
+                });
+            }
+            let conn = db.lock().map_err(|e| e.to_string())?;
+            storage::downloads::mark_interrupted(&conn)?;
+            requests
+        }
+        _ => {
+            println!("Usage: rust-downloader <URL> <DEST> [<URL> <DEST>...]");
+            println!("       rust-downloader resume <ID>");
+            println!("       rust-downloader history");
+            return Ok(());
+        }
+    };
 
     let manager: SharedDownloadManager = Arc::new(Mutex::new(DownloadManager::new()));
 
@@ -43,7 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let mut download_handle = tokio::spawn(engine::queue::process_downloads(
-        urls,
+        requests,
         manager.clone(),
         db.clone(),
     ));
@@ -63,6 +87,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Ok(())
+}
+
+fn saved_request(
+    conn: &rusqlite::Connection,
+    id: i64,
+) -> Result<Request, Box<dyn std::error::Error>> {
+    let record = storage::downloads::get_download_by_id(conn, id)?
+        .ok_or_else(|| format!("No download with ID {id}"))?;
+
+    if !["paused", "interrupted", "failed"].contains(&record.status.as_str()) {
+        return Err(format!("Download {id} is {}, so it can't be resumed", record.status).into());
+    }
+
+    let dest = std::path::PathBuf::from(record.destination);
+    if dest.is_dir() {
+        return Err("This is an old record with no saved file path".into());
+    }
+
+    storage::downloads::clear_download_error(conn, id)?;
+
+    Ok(Request {
+        id: Some(id),
+        url: record.url,
+        dest,
+    })
 }
 
 fn print_history(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {

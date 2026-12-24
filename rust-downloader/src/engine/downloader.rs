@@ -1,9 +1,11 @@
 use super::manager::{DownloadControl, DownloadStatus, Progress};
+use crate::utils::finalize_download;
 use futures_util::StreamExt;
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use reqwest::Client;
-use reqwest::header::RANGE;
+use reqwest::header::{ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
 use std::fs::OpenOptions;
+use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::Path;
 use tokio::sync::watch;
@@ -23,10 +25,16 @@ pub async fn download_file(
     }
 
     let mut partial_path = dest.as_os_str().to_owned();
-    partial_path.push(".part");
+    
+    let mut hasher = std::hash::DefaultHasher::new();
+    url.hash(&mut hasher);
+    partial_path.push(format!(".{:016x}.part", hasher.finish()));
 
     let partial_path = std::path::PathBuf::from(partial_path);
-
+    let validator_path = partial_path.with_extension("validator");
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let pb = multi_bar.add(ProgressBar::new_spinner());
 
     pb.enable_steady_tick(std::time::Duration::from_millis(100));
@@ -34,6 +42,9 @@ pub async fn download_file(
     pb.set_style(ProgressStyle::with_template(
         "{spinner} Downloaded: {bytes} | Speed: {bytes_per_sec} {msg}",
     )?);
+
+    const MAX_RETRIES: u32 = 5;
+    let mut retries = 0;
 
     loop {
         let mut control = *control_rx.borrow_and_update();
@@ -70,11 +81,53 @@ pub async fn download_file(
         let mut request = client.get(parsed_url.clone());
 
         if offset > 0 {
+            if let Ok(validator) = std::fs::read_to_string(&validator_path) {
+                request = request.header(IF_RANGE, validator);
+            }
             request = request.header(RANGE, format!("bytes={offset}-"));
         }
 
-        let response = request.send().await?;
+        let response = match request.send().await {
+            Ok(response) if response.status().is_server_error() && retries < MAX_RETRIES => {
+                retries += 1;
+                pb.set_message(format!("Server error, retry {retries}/{MAX_RETRIES}"));
+                tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
+                continue;
+            }
+            Ok(response) => response,
+            Err(error) if !error.is_builder() && !error.is_redirect() && retries < MAX_RETRIES => {
+                retries += 1;
+                pb.set_message(format!("Network error, retry {retries}/{MAX_RETRIES}"));
+                tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
+                continue;
+            }
+            Err(error) => return Err(error.into()),
+        };
 
+        if offset > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            let server_size = response
+                .headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("bytes */"))
+                .and_then(|size| size.parse::<u64>().ok());
+
+            if server_size == Some(offset) {
+                let final_path = finalize_download(&partial_path, dest)?;
+                progress_tx.send_replace(Progress {
+                    downloaded: offset,
+                    total: Some(offset),
+                });
+                status_tx.send_replace(DownloadStatus::Completed);
+                pb.finish_with_message(format!("Download complete: {}", final_path.display()));
+                return Ok(());
+            }
+
+            if server_size.is_some() {
+                std::fs::remove_file(&partial_path)?;
+                continue;
+            }
+        }
         if offset > 0 {
             if response.status() == reqwest::StatusCode::PARTIAL_CONTENT {
                 let content_range = response
@@ -97,6 +150,24 @@ pub async fn download_file(
             }
         } else {
             response.error_for_status_ref()?;
+        }
+
+
+
+        if offset == 0 {
+            let headers = response.headers();
+            let validator = headers
+                .get(ETAG)
+                .and_then(|value| value.to_str().ok())
+                .filter(|etag| !etag.starts_with("W/"))
+                .or_else(|| headers.get(LAST_MODIFIED).and_then(|value| value.to_str().ok()));
+
+            match validator {
+                Some(validator) => std::fs::write(&validator_path, validator)?,
+                None => {
+                    let _ = std::fs::remove_file(&validator_path);
+                }
+            }
         }
 
         let total_size = response.content_length().map(|size| size + offset);
@@ -125,6 +196,7 @@ pub async fn download_file(
         let mut paused = false;
         let mut cancelled = false;
         let mut completed = false;
+        let mut stream_error = None;
 
         loop {
             tokio::select! {
@@ -136,7 +208,8 @@ pub async fn download_file(
                             progress_tx.send_modify(|p| p.downloaded += chunk.len() as u64);
                         }
                         Some(Err(error)) => {
-                            return Err(error.into());
+                            stream_error = Some(error);
+                            break;
                         }
                         None => {
                             completed = true;
@@ -181,10 +254,21 @@ pub async fn download_file(
             continue;
         }
 
+        if let Some(error) = stream_error {
+            if retries >= MAX_RETRIES {
+                return Err(error.into());
+            }
+            retries += 1;
+            pb.set_message(format!("Connection lost, retry {retries}/{MAX_RETRIES}"));
+            tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
+            continue;
+        }
+
         if completed {
-            std::fs::rename(&partial_path, dest)?;
+            let final_path = finalize_download(&partial_path, dest)?;
+            let _ = std::fs::remove_file(&validator_path);
             status_tx.send_replace(DownloadStatus::Completed);
-            pb.finish_with_message("Download complete");
+            pb.finish_with_message(format!("Download complete: {}", final_path.display()));
             return Ok(());
         }
     }

@@ -1,24 +1,31 @@
 use super::downloader::download_file;
 use super::manager::{DownloadControl, DownloadStatus, Progress, SharedDownloadManager};
 use crate::storage::database::SharedDatabase;
-use crate::utils::extract_file_name;
 
 use indicatif::MultiProgress;
-use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, watch};
+
+pub struct Request {
+    /// `Some` when resuming a download that is already in the database.
+    pub id: Option<i64>,
+    pub url: String,
+    pub dest: PathBuf,
+}
 pub struct Job {
     pub id: i64,
     pub url: String,
     pub control_rx: watch::Receiver<DownloadControl>,
     pub status_tx: watch::Sender<DownloadStatus>,
     pub progress_tx: watch::Sender<Progress>,
+    pub dest: PathBuf, // inside Job, below url
 }
 
 const WORKER_COUNT: usize = 4;
 
 pub async fn process_downloads(
-    urls: Vec<String>,
+    requests: Vec<Request>,
     manager: SharedDownloadManager,
     db: SharedDatabase,
 ) {
@@ -34,43 +41,52 @@ pub async fn process_downloads(
     let mut monitors = Vec::new();
 
     let producer_handle = tokio::spawn(async move {
-        for url in urls {
-            let filename = extract_file_name(&url).unwrap_or("unknown").to_string();
+        let mut jobs = Vec::new();
+        for request in requests {
+            let Request { id, url, dest } = request;
 
-            let created_at = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs()
-                .to_string();
+            let id = match id {
+                Some(id) => id, // resuming: reuse the row
+                None => {
+                    let filename = dest
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_default();
+                    let destination = dest.to_string_lossy().into_owned();
+                    let created_at = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                        .to_string();
 
-            let db = producer_db.clone();
-            let url_for_db = url.clone();
-            let filename_for_db = filename.clone();
+                    let db = producer_db.clone();
+                    let url_for_db = url.clone();
 
-            let result = tokio::task::spawn_blocking(move || {
-                let conn = db.lock().map_err(|e| e.to_string())?;
+                    let result = tokio::task::spawn_blocking(move || {
+                        let conn = db.lock().map_err(|e| e.to_string())?;
+                        crate::storage::downloads::insert_download(
+                            &conn,
+                            &url_for_db,
+                            &filename,
+                            &destination,
+                            "queued",
+                            &created_at,
+                        )
+                        .map_err(|e| e.to_string())
+                    })
+                    .await;
 
-                crate::storage::downloads::insert_download(
-                    &conn,
-                    &url_for_db,
-                    &filename_for_db,
-                    ".",
-                    "queued",
-                    &created_at,
-                )
-                .map_err(|e| e.to_string())
-            })
-            .await;
-
-            let id = match result {
-                Ok(Ok(id)) => id,
-                Ok(Err(error)) => {
-                    eprintln!("Failed to create database record: {error}");
-                    continue;
-                }
-                Err(error) => {
-                    eprintln!("Database task failed: {error}");
-                    continue;
+                    match result {
+                        Ok(Ok(id)) => id,
+                        Ok(Err(error)) => {
+                            eprintln!("Failed to create database record: {error}");
+                            continue;
+                        }
+                        Err(error) => {
+                            eprintln!("Database task failed: {error}");
+                            continue;
+                        }
+                    }
                 }
             };
 
@@ -100,16 +116,23 @@ pub async fn process_downloads(
             let job = Job {
                 id,
                 url,
+                dest,
                 control_rx,
                 status_tx,
                 progress_tx,
             };
 
+            jobs.push(job);
+        }
+
+        for job in jobs {
+            let id = job.id;
             if tx.send(job).await.is_err() {
                 println!("Job dropped: {}", id);
                 break;
             }
         }
+        
         monitors
     });
     for worker_id in 0..WORKER_COUNT {
@@ -125,23 +148,11 @@ pub async fn process_downloads(
                 };
                 match job {
                     Some(job) => {
-                        let file_name = match extract_file_name(&job.url) {
-                            Some(name) => name,
-                            None => {
-                                let _ = worker_multi.println(format!(
-                                    "Worker {}: Failed {}: could not determine filename",
-                                    worker_id, job.id
-                                ));
-                                job.status_tx.send_replace(DownloadStatus::Failed);
-                                continue;
-                            }
-                        };
-                        let dest = Path::new(file_name);
                         let status_tx = job.status_tx.clone();
                         match download_file(
                             &worker_client,
                             &job.url,
-                            dest,
+                            &job.dest,
                             worker_multi.clone(),
                             job.control_rx,
                             status_tx.clone(),

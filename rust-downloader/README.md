@@ -34,7 +34,10 @@ The project is being built in phases as a deliberate exercise in systems-level R
 - **Streaming downloads.** Response bodies are written to disk chunk by chunk instead of being held in memory.
 - **Bounded concurrency.** At most four downloads are active at once, however many URLs you pass.
 - **Interactive control.** Pause, resume and cancel individual downloads by ID.
-- **Resumable downloads.** Data goes to a `.part` file, and resuming uses an HTTP Range request. If the server ignores the range, the download restarts from the beginning.
+- **Resumable downloads.** Data goes to a `.part` file, and resuming uses an HTTP Range request, in the same session or a later one.
+- **Safe resuming.** Each URL and destination pair has its own `.part` file. `If-Range` restarts the download if the server reports that the file changed.
+- **Retries and timeouts.** Network errors and 5xx responses are retried up to 5 times with growing delays.
+- **No overwriting.** If the destination exists, the file is saved as `name (1).ext`.
 - **Live progress.** A bar with percentage, bytes and speed, or a spinner when the server does not report a size.
 - **Failure isolation.** A failed download is reported and the worker moves on to the next one.
 - **HTTP status checking.** Non-success responses are reported as errors.
@@ -56,10 +59,16 @@ cargo build --release
 
 ### Usage
 
-Pass one or more URLs. Files are saved to the current directory, named after the last segment of each URL.
+Pass each URL followed by the file path to save it to.
 
 ```powershell
-cargo run --release -- <URL> [URL...]
+cargo run --release -- <URL> <DEST> [<URL> <DEST>...]
+```
+
+To resume a paused, interrupted or failed download from an earlier session:
+
+```powershell
+cargo run --release -- resume <ID>
 ```
 
 To list past downloads, newest first:
@@ -68,9 +77,7 @@ To list past downloads, newest first:
 cargo run --release -- history
 ```
 
-History is stored in `downloads.db` in the folder you run the program from.
-
-> **Warning:** an existing file with the same name is currently overwritten. See [Known limitations](#known-limitations).
+History is stored in `downloads.db` in the folder you run the program from, so run `resume` from that same folder.
 
 ### Commands
 
@@ -85,7 +92,7 @@ Type these while downloads are running, then press Enter.
 
 The program exits once every download has completed, failed or been cancelled.
 
-If the program is stopped partway (for example with Ctrl+C), running it again with the same URL from the same folder attempts to resume from the `.part` file.
+If the program is stopped partway (for example with Ctrl+C), paused downloads stay `paused`. Unfinished ones are marked `interrupted` at the next download or `resume` run. Both can be resumed by ID.
 
 ## How it works
 
@@ -109,7 +116,7 @@ flowchart LR
 2. Four workers share the receiver. Each takes one job, releases the lock and downloads.
 3. Commands update a `watch` channel. The downloader uses `tokio::select!` to react to it while streaming.
 4. A monitor task per download saves progress about once a second, and saves each status change it sees.
-5. Pausing closes the current stream. Resuming sends a new request starting from the size of the `.part` file.
+5. Pausing closes the current stream. Resuming sends a new request starting from the size of the `.part` file, with the saved `ETag` or `Last-Modified` value in `If-Range`.
 
 ### Design decisions
 
@@ -130,7 +137,7 @@ flowchart LR
 ```
 src/
 ├── main.rs            # CLI entry point and command handling
-├── utils.rs           # filename extraction
+├── utils.rs           # URL validation and safe final filenames
 ├── storage/
 │   ├── database.rs    # opens the database and creates the table
 │   └── downloads.rs   # SQL queries
@@ -161,7 +168,7 @@ Run all checks (formatting, Clippy, tests, compilation):
 .\check.ps1
 ```
 
-Unit tests cover filename extraction, the download manager's controls and the database queries (using an in-memory database).
+Unit tests currently cover only the numbering of duplicate filenames.
 
 ## Roadmap
 
@@ -172,31 +179,23 @@ Unit tests cover filename extraction, the download manager's controls and the da
 - [x] **Phase 4:** Queue and concurrency limits
 - [x] **Phase 5:** Modular engine, download manager, pause, resume and cancel
 - [x] **Phase 6:** Persistent metadata and history (SQLite)
-- [ ] **Phase 7:** Reliability: file safety, retries and recovery
+- [x] **Phase 7:** Reliability: file safety, retries and recovery
 - [ ] **Phase 8:** CLI polish and configuration (`clap`, adding downloads while running)
 - [ ] **Phase 9:** Testing, packaging and first release
 - [ ] **Phase 10 (optional):** Desktop GUI with egui/eframe
 
 ## Known limitations
 
-Planned for Phase 7:
-
-- Existing files are overwritten when a download completes.
-- Downloads with the same filename share one `.part` file, which can corrupt the result.
-- A leftover `.part` file may be resumed by a different URL with the same filename, or after the file has changed on the server.
-- With many URLs, those still waiting to enter the queue do not appear in `list` and cannot be controlled.
-- No retries or request timeouts.
-- Interrupted downloads are not restarted automatically.
-- Only one instance should run at a time: starting another, even for `history`, marks unfinished rows as `interrupted`.
-
-Other limitations:
-
+- Run only one instance at a time: starting another download marks the first one's unfinished rows as `interrupted`.
+- Interrupted downloads are not restarted automatically; use `resume <ID>`.
+- Resuming cannot detect a changed file if the server sends neither a strong `ETag` nor `Last-Modified`.
+- Pause and cancel take effect only after a pending connection or retry delay ends.
 - A paused download keeps its worker, so four paused downloads stall the queue.
 - A queued download shows as `Queued` after `pause` or `cancel` until a worker picks it up.
-- Query strings stay in the filename (which can fail on Windows), and `Content-Disposition` is ignored.
+- Finishing a download uses a hard link, which FAT32 and exFAT drives don't support.
 - File writes are synchronous inside async code.
 - The exit code does not indicate that a download failed.
-- Output directory, filenames and worker count are not configurable.
+- The worker count is not configurable.
 
 ## Author
 
