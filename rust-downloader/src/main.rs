@@ -1,33 +1,75 @@
+use clap::{Parser, Subcommand};
 use engine::manager::{DownloadManager, SharedDownloadManager};
 use engine::queue::Request;
+use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 mod engine;
 mod storage;
 mod utils;
 
-#[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let db = storage::database::initialize_database()?;
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+#[derive(Parser)]
+#[command(name = "bytedown", version, about = "Concurrent download manager")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
 
-    let requests = match args.as_slice() {
-        ["history"] => {
+#[derive(Subcommand)]
+enum Command {
+    /// Download one or more files
+    Get {
+        /// Pairs of URL and destination file
+        #[arg(required = true, num_args = 1.., value_name = "URL DEST")]
+        pairs: Vec<String>,
+    },
+    /// Resume a paused, interrupted or failed download
+    Resume { id: i64 },
+    /// List past downloads
+    History,
+}
+
+#[tokio::main]
+async fn main() -> ExitCode {
+    // parse() handles --help, --version and bad arguments, then exits.
+    let cli = Cli::parse();
+
+    match run(cli.command).await {
+        Ok(0) => ExitCode::SUCCESS,
+        Ok(failed) => {
+            eprintln!("{failed} download(s) failed");
+            ExitCode::FAILURE
+        }
+        Err(error) => {
+            eprintln!("error: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Returns how many downloads failed.
+async fn run(command: Command) -> Result<usize, Box<dyn std::error::Error>> {
+    let db = storage::database::initialize_database()?;
+
+    let requests = match command {
+        Command::History => {
             let conn = db.lock().map_err(|e| e.to_string())?;
             print_history(&conn)?;
-            return Ok(());
+            return Ok(0);
         }
-        ["resume", id] => {
+        Command::Resume { id } => {
             let conn = db.lock().map_err(|e| e.to_string())?;
             storage::downloads::mark_interrupted(&conn)?;
-            vec![saved_request(&conn, id.parse()?)?]
+            vec![saved_request(&conn, id)?]
         }
-        pairs if !pairs.is_empty() && pairs.len() % 2 == 0 => {
+        Command::Get { pairs } => {
+            if pairs.len() % 2 != 0 {
+                return Err("every URL needs a destination file".into());
+            }
             let mut requests: Vec<Request> = Vec::new();
             for pair in pairs.chunks(2) {
-                utils::parse_download_url(pair[0])?;
-                let dest = std::path::absolute(pair[1])?;
+                utils::parse_download_url(&pair[0])?;
+                let dest = std::path::absolute(&pair[1])?;
                 if dest.is_dir() {
                     return Err(format!("{} is a folder; give a file name", dest.display()).into());
                 }
@@ -36,19 +78,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
                 requests.push(Request {
                     id: None,
-                    url: pair[0].to_string(),
+                    url: pair[0].clone(),
                     dest,
                 });
             }
             let conn = db.lock().map_err(|e| e.to_string())?;
             storage::downloads::mark_interrupted(&conn)?;
             requests
-        }
-        _ => {
-            println!("Usage: rust-downloader <URL> <DEST> [<URL> <DEST>...]");
-            println!("       rust-downloader resume <ID>");
-            println!("       rust-downloader history");
-            return Ok(());
         }
     };
 
@@ -72,21 +108,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db.clone(),
     ));
 
-    loop {
+    let failed = loop {
         tokio::select! {
             result = &mut download_handle => {
-                if let Err(error) = result {
-                    eprintln!("Download processing failed: {error}");
-                }
-                break;
+                break result?;
             }
             // If stdin closes, this branch is skipped and downloads carry on.
             Some(line) = line_rx.recv() => {
                 handle_command(&line, &manager).await;
             }
         }
-    }
-    Ok(())
+    };
+    Ok(failed)
 }
 
 fn saved_request(

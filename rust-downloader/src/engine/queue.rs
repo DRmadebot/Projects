@@ -28,7 +28,7 @@ pub async fn process_downloads(
     requests: Vec<Request>,
     manager: SharedDownloadManager,
     db: SharedDatabase,
-) {
+)->usize{
     let producer_db = db.clone();
     let client = reqwest::Client::new();
     let mut handles = Vec::new();
@@ -42,6 +42,7 @@ pub async fn process_downloads(
 
     let producer_handle = tokio::spawn(async move {
         let mut jobs = Vec::new();
+        let mut failed = 0;
         for request in requests {
             let Request { id, url, dest } = request;
 
@@ -80,10 +81,12 @@ pub async fn process_downloads(
                         Ok(Ok(id)) => id,
                         Ok(Err(error)) => {
                             eprintln!("Failed to create database record: {error}");
+                            failed += 1;
                             continue;
                         }
                         Err(error) => {
                             eprintln!("Database task failed: {error}");
+                            failed += 1;
                             continue;
                         }
                     }
@@ -133,7 +136,7 @@ pub async fn process_downloads(
             }
         }
         
-        monitors
+        (monitors, failed)
     });
     for worker_id in 0..WORKER_COUNT {
         let worker_receiver = Arc::clone(&receiver);
@@ -141,6 +144,7 @@ pub async fn process_downloads(
         let worker_client = client.clone();
         let worker_db = db.clone();
         let worker_handle = tokio::spawn(async move {
+            let mut failed = 0;
             loop {
                 let job = {
                     let mut rc = worker_receiver.lock().await;
@@ -167,6 +171,7 @@ pub async fn process_downloads(
                                 ));
                             }
                             Err(e) => {
+                                failed += 1;
                                 let error_message = e.to_string();
 
                                 // Keep the ID and URL available after the move closure.
@@ -216,23 +221,34 @@ pub async fn process_downloads(
                     None => break,
                 }
             }
+            failed
         });
         handles.push(worker_handle);
     }
 
+    let mut failed = 0;
     for handle in handles {
-        if let Err(err) = handle.await {
-            println!("Task failed: {}", err);
+        match handle.await {
+            Ok(count) => failed += count,
+            Err(err) => {
+                eprintln!("Task failed: {err}");
+                failed += 1;
+            }
         }
     }
     match producer_handle.await {
-        Ok(monitors) => {
+        Ok((monitors, not_queued)) => {
+            failed += not_queued;
             for monitor in monitors {
                 let _ = monitor.await;
             }
         }
-        Err(err) => println!("Producer failed: {err}"),
+        Err(err) => {
+            eprintln!("Producer failed: {err}");
+            failed += 1;
+        }
     }
+    failed
 }
 
 fn status_to_string(status: DownloadStatus) -> &'static str {
