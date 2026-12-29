@@ -25,26 +25,31 @@ pub struct Job {
 const WORKER_COUNT: usize = 4;
 
 pub async fn process_downloads(
-    requests: Vec<Request>,
+    mut requests: mpsc::UnboundedReceiver<Request>,
     manager: SharedDownloadManager,
     db: SharedDatabase,
-)->usize{
+) -> usize {
     let producer_db = db.clone();
     let client = reqwest::Client::new();
     let mut handles = Vec::new();
 
     let multi = MultiProgress::new();
 
-    let (tx, rx) = mpsc::channel::<Job>(10);
+    let (tx, rx) = mpsc::unbounded_channel::<Job>();
     let receiver = Arc::new(Mutex::new(rx));
     let producer_manager = manager.clone();
     let mut monitors = Vec::new();
 
     let producer_handle = tokio::spawn(async move {
-        let mut jobs = Vec::new();
         let mut failed = 0;
-        for request in requests {
+        while let Some(request) = requests.recv().await {
             let Request { id, url, dest } = request;
+
+            if producer_manager.lock().await.is_active_destination(&dest) {
+                eprintln!("{} is already being downloaded", dest.display());
+                failed += 1;
+                continue;
+            }
 
             let id = match id {
                 Some(id) => id, // resuming: reuse the row
@@ -96,7 +101,7 @@ pub async fn process_downloads(
             let (control_rx, status_tx, status_rx) = {
                 let mut manager = producer_manager.lock().await;
 
-                let (control_rx, status_tx) = manager.add_download(id, url.clone());
+                let (control_rx, status_tx) = manager.add_download(id, url.clone(), dest.clone());
 
                 let Some(task) = manager.get_download(id) else {
                     eprintln!("Download {id} was not found in manager");
@@ -125,17 +130,12 @@ pub async fn process_downloads(
                 progress_tx,
             };
 
-            jobs.push(job);
-        }
-
-        for job in jobs {
-            let id = job.id;
-            if tx.send(job).await.is_err() {
-                println!("Job dropped: {}", id);
+            if tx.send(job).is_err() {
+                eprintln!("Job dropped: {id}");
                 break;
             }
         }
-        
+
         (monitors, failed)
     });
     for worker_id in 0..WORKER_COUNT {

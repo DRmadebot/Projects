@@ -25,7 +25,7 @@ pub async fn download_file(
     }
 
     let mut partial_path = dest.as_os_str().to_owned();
-    
+
     let mut hasher = std::hash::DefaultHasher::new();
     url.hash(&mut hasher);
     partial_path.push(format!(".{:016x}.part", hasher.finish()));
@@ -152,15 +152,17 @@ pub async fn download_file(
             response.error_for_status_ref()?;
         }
 
-
-
         if offset == 0 {
             let headers = response.headers();
             let validator = headers
                 .get(ETAG)
                 .and_then(|value| value.to_str().ok())
                 .filter(|etag| !etag.starts_with("W/"))
-                .or_else(|| headers.get(LAST_MODIFIED).and_then(|value| value.to_str().ok()));
+                .or_else(|| {
+                    headers
+                        .get(LAST_MODIFIED)
+                        .and_then(|value| value.to_str().ok())
+                });
 
             match validator {
                 Some(validator) => std::fs::write(&validator_path, validator)?,

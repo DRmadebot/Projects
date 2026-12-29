@@ -68,19 +68,11 @@ async fn run(command: Command) -> Result<usize, Box<dyn std::error::Error>> {
             }
             let mut requests: Vec<Request> = Vec::new();
             for pair in pairs.chunks(2) {
-                utils::parse_download_url(&pair[0])?;
-                let dest = std::path::absolute(&pair[1])?;
-                if dest.is_dir() {
-                    return Err(format!("{} is a folder; give a file name", dest.display()).into());
+                let request = new_request(&pair[0], &pair[1])?;
+                if requests.iter().any(|r| r.dest == request.dest) {
+                    return Err(format!("{} is used twice", request.dest.display()).into());
                 }
-                if requests.iter().any(|r| r.dest == dest) {
-                    return Err(format!("{} is used twice", dest.display()).into());
-                }
-                requests.push(Request {
-                    id: None,
-                    url: pair[0].clone(),
-                    dest,
-                });
+                requests.push(request);
             }
             let conn = db.lock().map_err(|e| e.to_string())?;
             storage::downloads::mark_interrupted(&conn)?;
@@ -102,24 +94,49 @@ async fn run(command: Command) -> Result<usize, Box<dyn std::error::Error>> {
         }
     });
 
+    let (job_tx, job_rx) = mpsc::unbounded_channel::<Request>();
+    for request in requests {
+        job_tx.send(request)?;
+    }
+    // `None` once stdin closes: no more jobs can arrive.
+    let mut job_tx = Some(job_tx);
+    println!("Commands: add <url> <dest> | list | pause <id> | resume <id> | cancel <id> | quit");
+
     let mut download_handle = tokio::spawn(engine::queue::process_downloads(
-        requests,
+        job_rx,
         manager.clone(),
         db.clone(),
     ));
 
     let failed = loop {
         tokio::select! {
-            result = &mut download_handle => {
-                break result?;
-            }
-            // If stdin closes, this branch is skipped and downloads carry on.
-            Some(line) = line_rx.recv() => {
-                handle_command(&line, &manager).await;
+           line = line_rx.recv(), if job_tx.is_some() => {
+                match (line, &job_tx) {
+                    (Some(line), _) if line.trim() == "quit" => {
+                        // Returning stops the tasks; .part files stay for `resume`.
+                        break manager.lock().await.failed_count();
+                    }
+                    (Some(line), Some(sender)) => handle_command(&line, &manager, sender).await,
+                    // Stdin closed: finish what is queued, then exit.
+                    _ => job_tx = None,
+                }
             }
         }
     };
     Ok(failed)
+}
+
+fn new_request(url: &str, dest: &str) -> Result<Request, Box<dyn std::error::Error>> {
+    utils::parse_download_url(url)?;
+    let dest = std::path::absolute(dest)?;
+    if dest.is_dir() {
+        return Err(format!("{} is a folder; give a file name", dest.display()).into());
+    }
+    Ok(Request {
+        id: None,
+        url: url.to_string(),
+        dest,
+    })
 }
 
 fn saved_request(
@@ -165,7 +182,28 @@ fn print_history(conn: &rusqlite::Connection) -> Result<(), rusqlite::Error> {
     Ok(())
 }
 
-async fn handle_command(line: &str, manager: &SharedDownloadManager) {
+async fn handle_command(
+    line: &str,
+    manager: &SharedDownloadManager,
+    job_tx: &mpsc::UnboundedSender<Request>,
+) {
+    // `add` is handled first, so the destination may contain spaces.
+    if let Some(args) = line.trim().strip_prefix("add ") {
+        let Some((url, dest)) = args.trim().split_once(' ') else {
+            println!("Usage: add <url> <dest>");
+            return;
+        };
+        match new_request(url, dest.trim().trim_matches('"')) {
+            Ok(request) => {
+                if job_tx.send(request).is_err() {
+                    println!("The download queue has stopped");
+                }
+            }
+            Err(error) => println!("error: {error}"),
+        }
+        return;
+    }
+
     let manager = manager.lock().await;
     let parts: Vec<&str> = line.split_whitespace().collect();
 
@@ -192,6 +230,8 @@ async fn handle_command(line: &str, manager: &SharedDownloadManager) {
                 println!("{command} failed: {error:?}");
             }
         }
-        _ => println!("Commands: list | pause <id> | resume <id> | cancel <id>"),
+        _ => println!(
+            "Commands: add <url> <dest> | list | pause <id> | resume <id> | cancel <id> | quit"
+        ),
     }
 }

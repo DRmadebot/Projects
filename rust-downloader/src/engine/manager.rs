@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use tokio::sync::watch;
@@ -23,6 +24,7 @@ pub struct Progress {
 pub struct DownloadTask {
     pub id: i64,
     pub url: String,
+    pub dest: PathBuf,
     pub status_rx: watch::Receiver<DownloadStatus>,
     pub control_tx: watch::Sender<DownloadControl>,
 }
@@ -56,6 +58,7 @@ impl DownloadManager {
         &mut self,
         id: i64,
         url: String,
+        dest: PathBuf,
     ) -> (
         watch::Receiver<DownloadControl>,
         watch::Sender<DownloadStatus>,
@@ -67,6 +70,7 @@ impl DownloadManager {
         let task = DownloadTask {
             id,
             url,
+            dest,
             status_rx,
             control_tx,
         };
@@ -112,5 +116,22 @@ impl DownloadManager {
     }
     pub fn get_status(&self, id: i64) -> Option<DownloadStatus> {
         self.tasks.get(&id).map(|task| *task.status_rx.borrow())
+    }
+
+    pub fn is_active_destination(&self, dest: &Path) -> bool {
+        self.tasks.values().any(|task| {
+            task.dest == dest
+                && matches!(
+                    *task.status_rx.borrow(),
+                    DownloadStatus::Queued | DownloadStatus::Downloading | DownloadStatus::Paused
+                )
+        })
+    }
+
+    pub fn failed_count(&self) -> usize {
+        self.tasks
+            .values()
+            .filter(|task| *task.status_rx.borrow() == DownloadStatus::Failed)
+            .count()
     }
 }
