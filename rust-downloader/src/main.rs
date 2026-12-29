@@ -108,14 +108,16 @@ async fn run(command: Command) -> Result<usize, Box<dyn std::error::Error>> {
 
     let failed = loop {
         tokio::select! {
-           line = line_rx.recv(), if job_tx.is_some() => {
+            // The engine finished: this is how the loop ends once input has closed.
+            result = &mut download_handle => {
+                break result?;
+            }
+            line = line_rx.recv(), if job_tx.is_some() => {
                 match (line, &job_tx) {
                     (Some(line), _) if line.trim() == "quit" => {
-                        // Returning stops the tasks; .part files stay for `resume`.
                         break manager.lock().await.failed_count();
                     }
                     (Some(line), Some(sender)) => handle_command(&line, &manager, sender).await,
-                    // Stdin closed: finish what is queued, then exit.
                     _ => job_tx = None,
                 }
             }
