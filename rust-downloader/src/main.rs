@@ -1,12 +1,10 @@
 use clap::{Parser, Subcommand};
-use engine::manager::{DownloadManager, SharedDownloadManager};
-use engine::queue::Request;
+use rust_downloader::engine::manager::{DownloadManager, SharedDownloadManager};
+use rust_downloader::engine::queue::Request;
+use rust_downloader::{engine, storage, utils};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
-mod engine;
-mod storage;
-mod utils;
 
 #[derive(Parser)]
 #[command(name = "bytedown", version, about = "Concurrent download manager")]
