@@ -5,6 +5,9 @@ use rust_downloader::{engine, storage, utils};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
+mod ui;
+use console::{Key, Term};
+use std::io::IsTerminal;
 
 #[derive(Parser)]
 #[command(name = "bytedown", version, about = "Concurrent download manager")]
@@ -80,17 +83,8 @@ async fn run(command: Command) -> Result<usize, Box<dyn std::error::Error>> {
 
     let manager: SharedDownloadManager = Arc::new(Mutex::new(DownloadManager::new()));
 
-    // A plain thread for stdin, so a pending read never blocks shutdown.
-    let (line_tx, mut line_rx) = mpsc::unbounded_channel::<String>();
-
-    std::thread::spawn(move || {
-        for line in std::io::stdin().lines() {
-            let Ok(line) = line else { break };
-            if line_tx.send(line).is_err() {
-                break;
-            }
-        }
-    });
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<Input>();
+    std::thread::spawn(move || read_input(input_tx));
 
     let (job_tx, job_rx) = mpsc::unbounded_channel::<Request>();
     for request in requests {
@@ -100,10 +94,14 @@ async fn run(command: Command) -> Result<usize, Box<dyn std::error::Error>> {
     let mut job_tx = Some(job_tx);
     println!("Commands: add <url> <dest> | list | pause <id> | resume <id> | cancel <id> | quit");
 
+    let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+    let mut ui = ui::Ui::new();
+
     let mut download_handle = tokio::spawn(engine::queue::process_downloads(
         job_rx,
         manager.clone(),
         db.clone(),
+        event_tx,
     ));
 
     let failed = loop {
@@ -112,17 +110,26 @@ async fn run(command: Command) -> Result<usize, Box<dyn std::error::Error>> {
             result = &mut download_handle => {
                 break result?;
             }
-            line = line_rx.recv(), if job_tx.is_some() => {
-                match (line, &job_tx) {
-                    (Some(line), _) if line.trim() == "quit" => {
+            input = input_rx.recv(), if job_tx.is_some() => {
+                match (input, &job_tx) {
+                    (Some(Input::Typing(text)), _) => ui.set_input(text),
+                    (Some(Input::Line(line)), _) if line.trim() == "quit" => {
                         break manager.lock().await.failed_count();
                     }
-                    (Some(line), Some(sender)) => handle_command(&line, &manager, sender).await,
+                    (Some(Input::Line(line)), Some(sender)) => {
+                        ui.print(format!("> {line}")); // keep a record of the command
+                        handle_command(&line, &manager, sender, &ui).await;
+                    }
                     _ => job_tx = None,
                 }
             }
+            Some(event) = event_rx.recv() => ui.handle(event),
         }
     };
+    while let Ok(event) = event_rx.try_recv() {
+        ui.handle(event);
+    }
+    ui.close_prompt();
     Ok(failed)
 }
 
@@ -186,20 +193,21 @@ async fn handle_command(
     line: &str,
     manager: &SharedDownloadManager,
     job_tx: &mpsc::UnboundedSender<Request>,
+    ui: &ui::Ui,
 ) {
     // `add` is handled first, so the destination may contain spaces.
     if let Some(args) = line.trim().strip_prefix("add ") {
         let Some((url, dest)) = args.trim().split_once(' ') else {
-            println!("Usage: add <url> <dest>");
+            ui.print("Usage: add <url> <dest>".into());
             return;
         };
         match new_request(url, dest.trim().trim_matches('"')) {
             Ok(request) => {
                 if job_tx.send(request).is_err() {
-                    println!("The download queue has stopped");
+                    ui.print("The download queue has stopped".into());
                 }
             }
-            Err(error) => println!("error: {error}"),
+            Err(error) => ui.print(format!("error: {error}")),
         }
         return;
     }
@@ -213,12 +221,17 @@ async fn handle_command(
             let mut tasks = manager.get_all_downloads();
             tasks.sort_by_key(|task| task.id);
             for task in tasks {
-                println!("{} {:?} {}", task.id, *task.status_rx.borrow(), task.url);
+                ui.print(format!(
+                    "{} {:?} {}",
+                    task.id,
+                    *task.status_rx.borrow(),
+                    task.url
+                ));
             }
         }
         [command @ ("pause" | "resume" | "cancel"), id] => {
             let Ok(id) = id.parse::<i64>() else {
-                println!("Invalid ID: {id}");
+                ui.print(format!("Invalid ID: {id}"));
                 return;
             };
             let result = match *command {
@@ -227,11 +240,57 @@ async fn handle_command(
                 _ => manager.cancel_download(id),
             };
             if let Err(error) = result {
-                println!("{command} failed: {error:?}");
+                ui.print(format!("{command} failed: {error:?}"));
             }
         }
-        _ => println!(
+        _ => ui.print(
             "Commands: add <url> <dest> | list | pause <id> | resume <id> | cancel <id> | quit"
+                .into(),
         ),
+    }
+}
+
+enum Input {
+    Typing(String), // the line so far
+    Line(String),   // Enter was pressed
+}
+
+fn read_input(tx: mpsc::UnboundedSender<Input>) {
+    // Piped input: read whole lines, as before.
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        for line in std::io::stdin().lines() {
+            let Ok(line) = line else { break };
+            if tx.send(Input::Line(line)).is_err() {
+                break;
+            }
+        }
+        return;
+    }
+
+    let term = Term::stderr();
+    let mut buffer = String::new();
+    // `read_key` returns one key without echoing it.
+    while let Ok(key) = term.read_key() {
+        match key {
+            Key::Char(c) if !c.is_control() => buffer.push(c),
+            Key::Backspace => {
+                buffer.pop();
+            }
+            Key::Enter => {
+                // Take the text and leave the buffer empty.
+                let line = std::mem::take(&mut buffer);
+                let quit = line.trim() == "quit";
+                let _ = tx.send(Input::Typing(String::new()));
+                // Stop reading after `quit`, so the terminal is left normal.
+                if tx.send(Input::Line(line)).is_err() || quit {
+                    break;
+                }
+                continue;
+            }
+            _ => continue,
+        }
+        if tx.send(Input::Typing(buffer.clone())).is_err() {
+            break;
+        }
     }
 }

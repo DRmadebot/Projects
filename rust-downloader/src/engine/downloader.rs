@@ -1,7 +1,7 @@
+use super::events::{Event, Events};
 use super::manager::{DownloadControl, DownloadStatus, Progress};
 use crate::utils::finalize_download;
 use futures_util::StreamExt;
-use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use reqwest::Client;
 use reqwest::header::{ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
 use std::fs::OpenOptions;
@@ -13,7 +13,8 @@ pub async fn download_file(
     client: &Client,
     url: &str,
     dest: &Path,
-    multi_bar: MultiProgress,
+    id: i64,
+    events: Events,
     mut control_rx: watch::Receiver<DownloadControl>,
     status_tx: watch::Sender<DownloadStatus>,
     progress_tx: watch::Sender<Progress>,
@@ -35,13 +36,19 @@ pub async fn download_file(
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let pb = multi_bar.add(ProgressBar::new_spinner());
 
-    pb.enable_steady_tick(std::time::Duration::from_millis(100));
-
-    pb.set_style(ProgressStyle::with_template(
-        "{spinner} Downloaded: {bytes} | Speed: {bytes_per_sec} {msg}",
-    )?);
+    let note = |text: String| {
+        let _ = events.send(Event::Note { id, text });
+    };
+    let report = |downloaded: u64, total: Option<u64>| {
+        progress_tx.send_replace(Progress { downloaded, total });
+        let _ = events.send(Event::Progress {
+            id,
+            downloaded,
+            total,
+        });
+    };
+    let _ = events.send(Event::Started { id });
 
     const MAX_RETRIES: u32 = 5;
     let mut retries = 0;
@@ -51,7 +58,7 @@ pub async fn download_file(
 
         while control == DownloadControl::Paused {
             status_tx.send_replace(DownloadStatus::Paused);
-            pb.set_message("Paused");
+            note("Paused".into());
 
             if control_rx.changed().await.is_err() {
                 return Err("Control channel closed".into());
@@ -64,13 +71,13 @@ pub async fn download_file(
             let _ = std::fs::remove_file(&partial_path);
 
             status_tx.send_replace(DownloadStatus::Cancelled);
-            pb.finish_with_message("Cancelled");
+            let _ = events.send(Event::Cancelled { id });
 
             return Ok(());
         }
 
         status_tx.send_replace(DownloadStatus::Downloading);
-        pb.set_message("Downloading");
+        note("Downloading".into());
 
         let mut offset = match std::fs::metadata(&partial_path) {
             Ok(metadata) => metadata.len(),
@@ -90,14 +97,14 @@ pub async fn download_file(
         let response = match request.send().await {
             Ok(response) if response.status().is_server_error() && retries < MAX_RETRIES => {
                 retries += 1;
-                pb.set_message(format!("Server error, retry {retries}/{MAX_RETRIES}"));
+                note(format!("Server error, retry {retries}/{MAX_RETRIES}"));
                 tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
                 continue;
             }
             Ok(response) => response,
             Err(error) if !error.is_builder() && !error.is_redirect() && retries < MAX_RETRIES => {
                 retries += 1;
-                pb.set_message(format!("Network error, retry {retries}/{MAX_RETRIES}"));
+                note(format!("Connection lost, retry {retries}/{MAX_RETRIES}"));
                 tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
                 continue;
             }
@@ -114,12 +121,13 @@ pub async fn download_file(
 
             if server_size == Some(offset) {
                 let final_path = finalize_download(&partial_path, dest)?;
-                progress_tx.send_replace(Progress {
-                    downloaded: offset,
-                    total: Some(offset),
-                });
+                let _ = std::fs::remove_file(&validator_path);
+                report(offset, Some(offset));
                 status_tx.send_replace(DownloadStatus::Completed);
-                pb.finish_with_message(format!("Download complete: {}", final_path.display()));
+                let _ = events.send(Event::Finished {
+                    id,
+                    path: final_path,
+                });
                 return Ok(());
             }
 
@@ -174,18 +182,7 @@ pub async fn download_file(
 
         let total_size = response.content_length().map(|size| size + offset);
 
-        if let Some(size) = total_size {
-            pb.set_length(size);
-
-            pb.set_style(ProgressStyle::with_template(
-                "{bar:40.cyan/blue} {percent}% {bytes}/{total_bytes} {bytes_per_sec} {msg}",
-            )?);
-        }
-        pb.set_position(offset);
-        progress_tx.send_replace(Progress {
-            downloaded: offset,
-            total: total_size,
-        });
+        report(offset, total_size);
         let mut stream = response.bytes_stream();
 
         let mut file = OpenOptions::new()
@@ -206,8 +203,8 @@ pub async fn download_file(
                     match chunk {
                         Some(Ok(chunk)) => {
                             file.write_all(&chunk)?;
-                            pb.inc(chunk.len() as u64);
-                            progress_tx.send_modify(|p| p.downloaded += chunk.len() as u64);
+                            let downloaded = progress_tx.borrow().downloaded + chunk.len() as u64;
+                            report(downloaded, total_size);
                         }
                         Some(Err(error)) => {
                             stream_error = Some(error);
@@ -245,14 +242,15 @@ pub async fn download_file(
 
         if cancelled {
             let _ = std::fs::remove_file(&partial_path);
+            let _ = std::fs::remove_file(&validator_path);
             status_tx.send_replace(DownloadStatus::Cancelled);
-            pb.finish_with_message("Cancelled");
+            let _ = events.send(Event::Cancelled { id });
             return Ok(());
         }
 
         if paused {
             status_tx.send_replace(DownloadStatus::Paused);
-            pb.set_message("Paused");
+            note("Paused".into());
             continue;
         }
 
@@ -261,7 +259,7 @@ pub async fn download_file(
                 return Err(error.into());
             }
             retries += 1;
-            pb.set_message(format!("Connection lost, retry {retries}/{MAX_RETRIES}"));
+            note(format!("Connection lost, retry {retries}/{MAX_RETRIES}"));
             tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
             continue;
         }
@@ -270,7 +268,10 @@ pub async fn download_file(
             let final_path = finalize_download(&partial_path, dest)?;
             let _ = std::fs::remove_file(&validator_path);
             status_tx.send_replace(DownloadStatus::Completed);
-            pb.finish_with_message(format!("Download complete: {}", final_path.display()));
+            let _ = events.send(Event::Finished {
+                id,
+                path: final_path,
+            });
             return Ok(());
         }
     }

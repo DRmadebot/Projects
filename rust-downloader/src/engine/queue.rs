@@ -2,7 +2,7 @@ use super::downloader::download_file;
 use super::manager::{DownloadControl, DownloadStatus, Progress, SharedDownloadManager};
 use crate::storage::database::SharedDatabase;
 
-use indicatif::MultiProgress;
+use super::events::{Event, Events};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc, watch};
@@ -28,17 +28,18 @@ pub async fn process_downloads(
     mut requests: mpsc::UnboundedReceiver<Request>,
     manager: SharedDownloadManager,
     db: SharedDatabase,
+    events: Events,
 ) -> usize {
     let producer_db = db.clone();
     let client = reqwest::Client::new();
     let mut handles = Vec::new();
 
-    let multi = MultiProgress::new();
-
     let (tx, rx) = mpsc::unbounded_channel::<Job>();
     let receiver = Arc::new(Mutex::new(rx));
     let producer_manager = manager.clone();
     let mut monitors = Vec::new();
+
+    let producer_events = events.clone();
 
     let producer_handle = tokio::spawn(async move {
         let mut failed = 0;
@@ -46,7 +47,10 @@ pub async fn process_downloads(
             let Request { id, url, dest } = request;
 
             if producer_manager.lock().await.is_active_destination(&dest) {
-                eprintln!("{} is already being downloaded", dest.display());
+                let _ = producer_events.send(Event::Warning(format!(
+                    "{} is already being downloaded",
+                    dest.display()
+                )));
                 failed += 1;
                 continue;
             }
@@ -85,12 +89,16 @@ pub async fn process_downloads(
                     match result {
                         Ok(Ok(id)) => id,
                         Ok(Err(error)) => {
-                            eprintln!("Failed to create database record: {error}");
+                            let _ = producer_events.send(Event::Warning(format!(
+                                "Failed to create database record: {error}"
+                            )));
                             failed += 1;
                             continue;
                         }
                         Err(error) => {
-                            eprintln!("Database task failed: {error}");
+                            let _ = producer_events.send(Event::Warning(format!(
+                                "Failed to create database record: {error}"
+                            )));
                             failed += 1;
                             continue;
                         }
@@ -104,7 +112,9 @@ pub async fn process_downloads(
                 let (control_rx, status_tx) = manager.add_download(id, url.clone(), dest.clone());
 
                 let Some(task) = manager.get_download(id) else {
-                    eprintln!("Download {id} was not found in manager");
+                    let _ = producer_events.send(Event::Warning(format!(
+                        "Download {id} was not found in manager"
+                    )));
                     continue;
                 };
 
@@ -114,11 +124,12 @@ pub async fn process_downloads(
             };
 
             let monitor_db = producer_db.clone();
-
+            let monitor_events = producer_events.clone();
             let (progress_tx, progress_rx) = watch::channel(Progress::default());
 
             monitors.push(tokio::spawn(async move {
-                monitor_download_status(id, status_rx, progress_rx, monitor_db).await;
+                monitor_download_status(id, status_rx, progress_rx, monitor_db, monitor_events)
+                    .await;
             }));
 
             let job = Job {
@@ -131,16 +142,16 @@ pub async fn process_downloads(
             };
 
             if tx.send(job).is_err() {
-                eprintln!("Job dropped: {id}");
+                let _ = producer_events.send(Event::Warning(format!("Job dropped: {id}")));
                 break;
             }
         }
 
         (monitors, failed)
     });
-    for worker_id in 0..WORKER_COUNT {
+    for _ in 0..WORKER_COUNT {
         let worker_receiver = Arc::clone(&receiver);
-        let worker_multi = multi.clone();
+        let worker_events = events.clone();
         let worker_client = client.clone();
         let worker_db = db.clone();
         let worker_handle = tokio::spawn(async move {
@@ -157,19 +168,15 @@ pub async fn process_downloads(
                             &worker_client,
                             &job.url,
                             &job.dest,
-                            worker_multi.clone(),
+                            job.id,
+                            worker_events.clone(),
                             job.control_rx,
                             status_tx.clone(),
                             job.progress_tx,
                         )
                         .await
                         {
-                            Ok(_) => {
-                                let _ = worker_multi.println(format!(
-                                    "Worker {}: Download successful: {} (ID: {})",
-                                    worker_id, job.url, job.id
-                                ));
-                            }
+                            Ok(_) => {}
                             Err(e) => {
                                 failed += 1;
                                 let error_message = e.to_string();
@@ -198,23 +205,23 @@ pub async fn process_downloads(
                                 match result {
                                     Ok(Ok(())) => {}
                                     Ok(Err(error)) => {
-                                        eprintln!(
-                                            "Failed to save error for {download_id}: {error}"
-                                        );
+                                        let _ = worker_events.send(Event::Warning(format!(
+                                            "Failed to create database record: {error}"
+                                        )));
                                     }
                                     Err(error) => {
-                                        eprintln!(
-                                            "Database task failed for {download_id}: {error}"
-                                        );
+                                        let _ = worker_events.send(Event::Warning(format!(
+                                            "Failed to create database record: {error}"
+                                        )));
                                     }
                                 }
 
                                 status_tx.send_replace(DownloadStatus::Failed);
 
-                                let _ = worker_multi.println(format!(
-                                    "Worker {}: Failed {}: {}",
-                                    worker_id, job.url, error_message
-                                ));
+                                let _ = worker_events.send(Event::Failed {
+                                    id: job.id,
+                                    error: error_message,
+                                });
                             }
                         }
                     }
@@ -231,7 +238,7 @@ pub async fn process_downloads(
         match handle.await {
             Ok(count) => failed += count,
             Err(err) => {
-                eprintln!("Task failed: {err}");
+                let _ = events.send(Event::Warning(format!("Worker task failed: {err}")));
                 failed += 1;
             }
         }
@@ -244,7 +251,7 @@ pub async fn process_downloads(
             }
         }
         Err(err) => {
-            eprintln!("Producer failed: {err}");
+            let _ = events.send(Event::Warning(format!("Producer task failed: {err}")));
             failed += 1;
         }
     }
@@ -267,6 +274,7 @@ async fn monitor_download_status(
     mut status_rx: watch::Receiver<DownloadStatus>,
     progress_rx: watch::Receiver<Progress>,
     db: SharedDatabase,
+    events: Events,
 ) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(1));
     let mut saved = Progress::default();
@@ -327,8 +335,16 @@ async fn monitor_download_status(
 
         match result {
             Ok(Ok(())) => saved = progress,
-            Ok(Err(error)) => eprintln!("Failed to persist download {id}: {error}"),
-            Err(error) => eprintln!("Persistence task failed for {id}: {error}"),
+            Ok(Err(error)) => {
+                let _ = events.send(Event::Warning(format!(
+                    "Failed to save download {id}: {error}"
+                )));
+            }
+            Err(error) => {
+                let _ = events.send(Event::Warning(format!(
+                    "Save task failed for {id}: {error}"
+                )));
+            }
         }
 
         if matches!(
