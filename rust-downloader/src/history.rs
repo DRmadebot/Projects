@@ -44,8 +44,8 @@ fn colored(status: &str) -> StyledObject<&str> {
     match status {
         "completed" => style(status).green(),
         "failed" => style(status).red(),
-        "paused" | "interrupted" => style(status).yellow(),
-        "downloading" => style(status).cyan(),
+        "paused" | "interrupted" => style(status).color256(173),
+        "downloading" => style(status).color256(166),
         _ => style(status).dim(),
     }
 }

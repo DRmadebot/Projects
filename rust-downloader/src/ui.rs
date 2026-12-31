@@ -6,7 +6,7 @@ use console::{style as paint, truncate_str};
 
 const SPINNER: &str = "{spinner} {prefix} Downloaded: {bytes} | Speed: {bytes_per_sec} {msg}";
 const BAR: &str =
-    "{prefix} {wide_bar:.cyan/blue} {percent}% {bytes}/{total_bytes} {bytes_per_sec} {msg}";
+    "{prefix} {wide_bar:.166/white} {percent}% {bytes}/{total_bytes} {bytes_per_sec} {msg}";
 
 pub struct Ui {
     multi: MultiProgress,
@@ -55,7 +55,7 @@ impl Ui {
             Event::Finished { id, path } => {
                 self.completed += 1;
                 self.close(id, "Done");
-                let mark = paint("✔").green();
+                let mark = paint("✔").color256(166);
                 self.print(format!("{mark} #{id} saved to {}", path.display()));
             }
             Event::Cancelled { id } => {
@@ -101,9 +101,9 @@ impl Ui {
         }
         Some(format!(
             "{}, {}, {}",
-            paint(format!("{} completed", self.completed)).green(),
+            paint(format!("{} completed", self.completed)).white(),
             paint(format!("{} failed", self.failed)).red(),
-            paint(format!("{} cancelled", self.cancelled)).yellow(),
+            paint(format!("{} cancelled", self.cancelled)).dim(),
         ))
     }
 

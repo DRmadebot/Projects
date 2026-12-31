@@ -11,6 +11,7 @@ use history::history_text;
 use console::{Key, Term};
 use std::io::IsTerminal;
 use rust_downloader::config::{self, Config};
+mod banner;
 
 #[derive(Parser)]
 #[command(name = "bytedown", version, about = "Concurrent download manager")]
@@ -32,15 +33,6 @@ enum Command {
     /// List past downloads
     History,
 }
-
-const HELP: &str = "  add <url> [file]    start a download
-  list                show this session's downloads
-  history             show past downloads
-  pause <id>          pause a download
-  resume <id>         resume, including an old one
-  cancel <id>         cancel a download
-  help                show this list
-  quit                exit";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -74,10 +66,7 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
 
     let requests = match command {
         None => {
-            let name = console::style("bytedown").cyan().bold();
-            println!("\n  {name} {}", env!("CARGO_PKG_VERSION"));
-            println!("  Welcome! Add a link and I'll fetch it.\n");
-            println!("{HELP}\n");
+            banner::welcome(&config);
             let conn = db.lock().map_err(|e| e.to_string())?;
             storage::downloads::mark_interrupted(&conn)?;
             Vec::new()
@@ -235,7 +224,7 @@ async fn handle_command(
 
     match parts.as_slice() {
         [] => {}
-        ["help"] => ui.print(HELP.into()),
+        ["help" | "?"] => ui.print(banner::help_text()),
         ["history"] => {
             let text = db
                 .lock()
