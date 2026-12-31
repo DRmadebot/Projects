@@ -59,6 +59,18 @@ pub fn finalize_download(partial_path: &Path, dest: &Path) -> std::io::Result<Pa
     }
 }
 
+/// FNV-1a. Unlike `DefaultHasher`, its result never changes.
+pub fn stable_hash(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf29ce484222325; // fixed starting value
+    for byte in text.bytes() {
+        hash ^= u64::from(byte); // mix in one byte
+        hash = hash.wrapping_mul(0x100000001b3); // spread it; overflow is intended
+    }
+    hash
+}
+
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +110,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&saved).unwrap(), "new");
         assert!(!part.exists());
         std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn finalize_is_safe_when_racing() {
+        let folder = std::env::temp_dir().join(format!("bytedown-race-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let dest = folder.join("file.txt");
+
+        // 20 threads, each with its own .part file, all aiming at one name.
+        let threads: Vec<_> = (0..20)
+            .map(|i| {
+                let part = folder.join(format!("{i}.part"));
+                std::fs::write(&part, i.to_string()).unwrap();
+                let dest = dest.clone();
+                std::thread::spawn(move || (i, finalize_download(&part, &dest).unwrap()))
+            })
+            .collect();
+
+        for thread in threads {
+            let (i, saved) = thread.join().unwrap();
+            // Each saved file still holds that thread's data.
+            assert_eq!(std::fs::read_to_string(saved).unwrap(), i.to_string());
+        }
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 20);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
+    fn hash_never_changes() {
+        // Published FNV-1a values.
+        assert_eq!(stable_hash(""), 0xcbf29ce484222325);
+        assert_eq!(stable_hash("a"), 0xaf63dc4c8601ec8c);
     }
 }

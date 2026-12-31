@@ -5,10 +5,11 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use reqwest::header::{ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
 use std::fs::OpenOptions;
-use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::path::Path;
 use tokio::sync::watch;
+use crate::utils::stable_hash;
+
 pub async fn download_file(
     client: &Client,
     url: &str,
@@ -28,9 +29,7 @@ pub async fn download_file(
 
     let mut partial_path = dest.as_os_str().to_owned();
 
-    let mut hasher = std::hash::DefaultHasher::new();
-    url.hash(&mut hasher);
-    partial_path.push(format!(".{:016x}.part", hasher.finish()));
+    partial_path.push(format!(".{:016x}.part", stable_hash(url)));
 
     let partial_path = std::path::PathBuf::from(partial_path);
     let validator_path = partial_path.with_extension("validator");
