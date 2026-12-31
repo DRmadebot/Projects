@@ -6,6 +6,8 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
 mod ui;
+mod history;
+use history::history_text;
 use console::{Key, Term};
 use std::io::IsTerminal;
 
@@ -192,24 +194,6 @@ fn saved_request(
         url: record.url,
         dest,
     })
-}
-
-fn history_text(conn: &rusqlite::Connection) -> Result<String, rusqlite::Error> {
-    let mut lines = Vec::new();
-    for record in storage::downloads::get_all_downloads(conn)? {
-        let total = record.total_size.map_or("?".to_string(), |t| t.to_string());
-        lines.push(format!(
-            "{} {} {}/{} bytes {}",
-            record.id, record.status, record.downloaded_bytes, total, record.url
-        ));
-        if let Some(error) = record.error {
-            lines.push(format!("    error: {error}"));
-        }
-    }
-    if lines.is_empty() {
-        lines.push("No downloads yet.".into());
-    }
-    Ok(lines.join("\n"))
 }
 
 async fn handle_command(
