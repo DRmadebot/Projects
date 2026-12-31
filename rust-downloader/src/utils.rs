@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::fs::OpenOptions;
 
 pub fn parse_download_url(input: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(input).map_err(|error| format!("Invalid URL: {error}"))?;
@@ -36,13 +37,20 @@ pub fn finalize_download(partial_path: &Path, dest: &Path) -> std::io::Result<Pa
             unique_path(dest, index)
         };
 
-        match std::fs::hard_link(partial_path, &candidate) {
-            Ok(()) => {
-                if let Err(error) = std::fs::remove_file(partial_path) {
-                    eprintln!("Warning: Could not remove partial file: {error}");
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true) // fails if anything is already there
+            .open(&candidate)
+        {
+            Ok(placeholder) => {
+                drop(placeholder); // close it before renaming over it
+                if let Err(error) = std::fs::rename(partial_path, &candidate) {
+                    let _ = std::fs::remove_file(&candidate); // tidy up
+                    return Err(error);
                 }
                 return Ok(candidate);
             }
+            // Name taken: try "file (1)", "file (2)" and so on.
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
                 index += 1;
             }
@@ -71,5 +79,24 @@ mod tests {
     fn generates_unique_filename_with_multiple_extensions() {
         let path = Path::new("archive.tar.gz");
         assert_eq!(unique_path(path, 1), PathBuf::from("archive.tar (1).gz"));
+    }
+
+    #[test]
+    fn finalize_never_overwrites() {
+        // A private folder in the system's temp directory.
+        let folder = std::env::temp_dir().join(format!("bytedown-test-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let dest = folder.join("file.txt");
+        let part = folder.join("file.txt.part");
+        std::fs::write(&dest, "old").unwrap();
+        std::fs::write(&part, "new").unwrap();
+
+        let saved = finalize_download(&part, &dest).unwrap();
+
+        assert_eq!(saved, folder.join("file (1).txt"));
+        assert_eq!(std::fs::read_to_string(&dest).unwrap(), "old"); // untouched
+        assert_eq!(std::fs::read_to_string(&saved).unwrap(), "new");
+        assert!(!part.exists());
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
