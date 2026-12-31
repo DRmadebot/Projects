@@ -1,10 +1,11 @@
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
+use std::path::Path;
 
 pub type SharedDatabase = Arc<Mutex<Connection>>;
 
-pub fn initialize_database() -> Result<SharedDatabase, rusqlite::Error> {
-    let conn = Connection::open("downloads.db")?;
+pub fn initialize_database(path: &Path) -> Result<SharedDatabase, rusqlite::Error> {
+    let conn = Connection::open(path)?;
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS downloads (
             id INTEGER PRIMARY KEY,

@@ -1,7 +1,7 @@
 use clap::{Parser, Subcommand};
 use rust_downloader::engine::manager::{DownloadManager, SharedDownloadManager, DownloadStatus};
 use rust_downloader::engine::queue::Request;
-use rust_downloader::{engine, storage, utils};
+use rust_downloader::{engine, storage, utils,paths};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
@@ -32,7 +32,7 @@ enum Command {
     History,
 }
 
-const HELP: &str = "  add <url> <file>    start a download
+const HELP: &str = "  add <url> [file]    start a download
   list                show this session's downloads
   history             show past downloads
   pause <id>          pause a download
@@ -66,7 +66,7 @@ async fn main() -> ExitCode {
 
 /// Returns how many downloads failed.
 async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Error>> {
-    let db = storage::database::initialize_database()?;
+    let db = storage::database::initialize_database(&paths::database_path()?)?;
 
     let requests = match command {
         None => {
@@ -89,12 +89,12 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
             vec![saved_request(&conn, id)?]
         }
         Some(Command::Get { pairs }) => {
-            if pairs.len() % 2 != 0 {
-                return Err("every URL needs a destination file".into());
-            }
             let mut requests: Vec<Request> = Vec::new();
-            for pair in pairs.chunks(2) {
-                let request = new_request(&pair[0], &pair[1])?;
+            let mut args = pairs.iter().peekable();
+            while let Some(url) = args.next() {
+                // Take the next argument as the file, unless it's another URL.
+                let dest = args.next_if(|next| !is_url(next));
+                let request = new_request(url, dest.map(String::as_str))?;
                 if requests.iter().any(|r| r.dest == request.dest) {
                     return Err(format!("{} is used twice", request.dest.display()).into());
                 }
@@ -161,16 +161,17 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
     Ok(failed)
 }
 
-fn new_request(url: &str, dest: &str) -> Result<Request, Box<dyn std::error::Error>> {
-    utils::parse_download_url(url)?;
-    let dest = std::path::absolute(dest)?;
-    if dest.is_dir() {
-        return Err(format!("{} is a folder; give a file name", dest.display()).into());
-    }
+fn is_url(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    text.starts_with("http://") || text.starts_with("https://")
+}
+
+fn new_request(url: &str, dest: Option<&str>) -> Result<Request, Box<dyn std::error::Error>> {
+    let parsed = utils::parse_download_url(url)?;
     Ok(Request {
         id: None,
         url: url.to_string(),
-        dest,
+        dest: paths::destination(&parsed, dest)?,
     })
 }
 
@@ -208,11 +209,11 @@ async fn handle_command(
 ) {
     // `add` is handled first, so the destination may contain spaces.
     if let Some(args) = line.trim().strip_prefix("add ") {
-        let Some((url, dest)) = args.trim().split_once(' ') else {
-            ui.print("Usage: add <url> <dest>".into());
-            return;
+        let (url, dest) = match args.trim().split_once(' ') {
+            Some((url, dest)) => (url, Some(dest.trim().trim_matches('"'))),
+            None => (args.trim(), None),
         };
-        match new_request(url, dest.trim().trim_matches('"')) {
+        match new_request(url, dest) {
             Ok(request) => {
                 if job_tx.send(request).is_err() {
                     ui.print("The download queue has stopped".into());
