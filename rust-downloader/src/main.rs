@@ -50,8 +50,7 @@ async fn main() -> ExitCode {
 
     match run(cli.command).await {
         Ok(0) => ExitCode::SUCCESS,
-        Ok(failed) => {
-            eprintln!("{failed} download(s) failed");
+        Ok(_) => {
             ExitCode::FAILURE
         }
         Err(error) => {
@@ -71,7 +70,8 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
 
     let requests = match command {
         None => {
-            println!("\n  bytedown {}", env!("CARGO_PKG_VERSION"));
+            let name = console::style("bytedown").cyan().bold();
+            println!("\n  {name} {}", env!("CARGO_PKG_VERSION"));
             println!("  Welcome! Add a link and I'll fetch it.\n");
             println!("{HELP}\n");
             let conn = db.lock().map_err(|e| e.to_string())?;
@@ -155,6 +155,9 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
         ui.handle(event);
     }
     ui.close_prompt();
+    if let Some(summary) = ui.summary() {
+        println!("{summary}");
+    }
     Ok(failed)
 }
 

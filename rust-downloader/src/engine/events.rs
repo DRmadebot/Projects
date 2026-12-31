@@ -4,6 +4,7 @@ use tokio::sync::mpsc::UnboundedSender;
 pub enum Event {
     Started {
         id: i64,
+        name: String,
     },
     Note {
         id: i64,

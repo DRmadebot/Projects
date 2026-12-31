@@ -48,7 +48,12 @@ pub async fn download_file(
             total,
         });
     };
-    let _ = events.send(Event::Started { id });
+    
+    let name = dest
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let _ = events.send(Event::Started { id, name });
 
     const MAX_RETRIES: u32 = 5;
     let mut retries = 0;
