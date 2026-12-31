@@ -18,6 +18,7 @@ pub async fn download_file(
     mut control_rx: watch::Receiver<DownloadControl>,
     status_tx: watch::Sender<DownloadStatus>,
     progress_tx: watch::Sender<Progress>,
+    max_retries: u32,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let parsed_url = reqwest::Url::parse(url)?;
 
@@ -55,7 +56,6 @@ pub async fn download_file(
         .unwrap_or_default();
     let _ = events.send(Event::Started { id, name });
 
-    const MAX_RETRIES: u32 = 5;
     let mut retries = 0;
 
     loop {
@@ -100,17 +100,17 @@ pub async fn download_file(
         }
 
         let response = match request.send().await {
-            Ok(response) if response.status().is_server_error() && retries < MAX_RETRIES => {
+            Ok(response) if response.status().is_server_error() && retries < max_retries => {
                 retries += 1;
-                note(format!("Server error, retry {retries}/{MAX_RETRIES}"));
-                tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
+                note(format!("Server error, retry {retries}/{max_retries}"));
+                tokio::time::sleep(backoff(retries)).await;
                 continue;
             }
             Ok(response) => response,
-            Err(error) if !error.is_builder() && !error.is_redirect() && retries < MAX_RETRIES => {
+            Err(error) if !error.is_builder() && !error.is_redirect() && retries < max_retries => {
                 retries += 1;
-                note(format!("Connection lost, retry {retries}/{MAX_RETRIES}"));
-                tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
+                note(format!("Connection lost, retry {retries}/{max_retries}"));
+                tokio::time::sleep(backoff(retries)).await;
                 continue;
             }
             Err(error) => return Err(error.into()),
@@ -260,12 +260,12 @@ pub async fn download_file(
         }
 
         if let Some(error) = stream_error {
-            if retries >= MAX_RETRIES {
+            if retries >= max_retries {
                 return Err(error.into());
             }
             retries += 1;
-            note(format!("Connection lost, retry {retries}/{MAX_RETRIES}"));
-            tokio::time::sleep(std::time::Duration::from_secs(1 << retries)).await;
+            note(format!("Connection lost, retry {retries}/{max_retries}"));
+            tokio::time::sleep(backoff(retries)).await;
             continue;
         }
 
@@ -280,4 +280,8 @@ pub async fn download_file(
             return Ok(());
         }
     }
+}
+
+fn backoff(retries: u32) -> std::time::Duration {
+    std::time::Duration::from_secs(1 << retries.min(5))
 }

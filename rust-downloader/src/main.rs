@@ -10,6 +10,7 @@ mod history;
 use history::history_text;
 use console::{Key, Term};
 use std::io::IsTerminal;
+use rust_downloader::config::{self, Config};
 
 #[derive(Parser)]
 #[command(name = "bytedown", version, about = "Concurrent download manager")]
@@ -66,6 +67,9 @@ async fn main() -> ExitCode {
 
 /// Returns how many downloads failed.
 async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Error>> {
+
+    let config = config::load()?; 
+
     let db = storage::database::initialize_database(&paths::database_path()?)?;
 
     let requests = match command {
@@ -94,7 +98,7 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
             while let Some(url) = args.next() {
                 // Take the next argument as the file, unless it's another URL.
                 let dest = args.next_if(|next| !is_url(next));
-                let request = new_request(url, dest.map(String::as_str))?;
+                let request = new_request(url, dest.map(String::as_str),&config)?;
                 if requests.iter().any(|r| r.dest == request.dest) {
                     return Err(format!("{} is used twice", request.dest.display()).into());
                 }
@@ -127,6 +131,7 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
         manager.clone(),
         db.clone(),
         event_tx,
+        config.clone(),    
     ));
 
     let failed = loop {
@@ -143,7 +148,7 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
                     }
                     (Some(Input::Line(line)), Some(sender)) => {
                         ui.print(format!("> {line}")); // keep a record of the command
-                        handle_command(&line, &manager, sender, &db,&ui).await;
+                        handle_command(&line, &manager, sender, &db,&config,&ui).await;
                     }
                     _ => job_tx = None,
                 }
@@ -166,12 +171,12 @@ fn is_url(text: &str) -> bool {
     text.starts_with("http://") || text.starts_with("https://")
 }
 
-fn new_request(url: &str, dest: Option<&str>) -> Result<Request, Box<dyn std::error::Error>> {
+fn new_request(url: &str, dest: Option<&str>,config: &Config,) -> Result<Request, Box<dyn std::error::Error>> {
     let parsed = utils::parse_download_url(url)?;
     Ok(Request {
         id: None,
         url: url.to_string(),
-        dest: paths::destination(&parsed, dest)?,
+        dest: paths::destination(&parsed, dest, config.download_dir.as_deref())?,
     })
 }
 
@@ -205,6 +210,7 @@ async fn handle_command(
     manager: &SharedDownloadManager,
     job_tx: &mpsc::UnboundedSender<Request>,
     db: &storage::database::SharedDatabase,
+    config: &Config,
     ui: &ui::Ui,
 ) {
     // `add` is handled first, so the destination may contain spaces.
@@ -213,7 +219,7 @@ async fn handle_command(
             Some((url, dest)) => (url, Some(dest.trim().trim_matches('"'))),
             None => (args.trim(), None),
         };
-        match new_request(url, dest) {
+        match new_request(url, dest,&config) {
             Ok(request) => {
                 if job_tx.send(request).is_err() {
                     ui.print("The download queue has stopped".into());

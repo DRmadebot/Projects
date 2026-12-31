@@ -1,6 +1,8 @@
 use super::downloader::download_file;
 use super::manager::{DownloadControl, DownloadStatus, Progress, SharedDownloadManager};
 use crate::storage::database::SharedDatabase;
+use crate::config::Config;
+use std::time::Duration;
 
 use super::events::{Event, Events};
 use std::path::PathBuf;
@@ -22,16 +24,21 @@ pub struct Job {
     pub dest: PathBuf, // inside Job, below url
 }
 
-const WORKER_COUNT: usize = 4;
-
 pub async fn process_downloads(
     mut requests: mpsc::UnboundedReceiver<Request>,
     manager: SharedDownloadManager,
     db: SharedDatabase,
     events: Events,
+    config: Config,
 ) -> usize {
     let producer_db = db.clone();
-    let client = reqwest::Client::new();
+
+    let client = reqwest::Client::builder()
+    .connect_timeout(Duration::from_secs(config.connect_timeout_secs))
+    .read_timeout(Duration::from_secs(config.read_timeout_secs))
+    .build()
+    .expect("failed to set up the HTTP client");
+
     let mut handles = Vec::new();
 
     let (tx, rx) = mpsc::unbounded_channel::<Job>();
@@ -149,7 +156,8 @@ pub async fn process_downloads(
 
         (monitors, failed)
     });
-    for _ in 0..WORKER_COUNT {
+    for _ in 0..config.workers {
+        let max_retries = config.retries;
         let worker_receiver = Arc::clone(&receiver);
         let worker_events = events.clone();
         let worker_client = client.clone();
@@ -173,6 +181,7 @@ pub async fn process_downloads(
                             job.control_rx,
                             status_tx.clone(),
                             job.progress_tx,
+                            max_retries,
                         )
                         .await
                         {
