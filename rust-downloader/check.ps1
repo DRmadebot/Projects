@@ -16,7 +16,7 @@ function Invoke-CargoCheck {
 }
 
 Invoke-CargoCheck "Formatting" @("fmt", "--check")
-Invoke-CargoCheck "Clippy" @("clippy", "--all-targets")
+Invoke-CargoCheck "Clippy" @("clippy", "--all-targets", "--", "-D", "warnings") 
 Invoke-CargoCheck "Tests" @("test")
 Invoke-CargoCheck "Compilation" @("check")
 
