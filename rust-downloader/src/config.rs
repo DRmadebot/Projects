@@ -46,11 +46,11 @@ pub fn load() -> io::Result<Config> {
             // Failing to write it shouldn't stop a download.
             let _ = std::fs::write(&path, TEMPLATE);
             return Ok(Config::default());
-        },
+        }
         Err(e) => return Err(e),
     };
-    let config: Config = toml::from_str(&text)
-        .map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
+    let config: Config =
+        toml::from_str(&text).map_err(|e| io::Error::other(format!("{}: {e}", path.display())))?;
 
     if config.workers == 0 || config.connect_timeout_secs == 0 || config.read_timeout_secs == 0 {
         return Err(io::Error::other("workers and timeouts must be at least 1"));

@@ -18,7 +18,11 @@ pub fn database_path() -> io::Result<PathBuf> {
 }
 
 /// Turns what you typed (or didn't) into a full file path.
-pub fn destination(url: &reqwest::Url, typed: Option<&str>,download_dir: Option<&Path>,) -> io::Result<PathBuf> {
+pub fn destination(
+    url: &reqwest::Url,
+    typed: Option<&str>,
+    download_dir: Option<&Path>,
+) -> io::Result<PathBuf> {
     // A closure, so we only look up Downloads when we need it.
     let downloads = || {
         download_dir
@@ -47,12 +51,22 @@ fn file_name(url: &reqwest::Url) -> String {
     let name: String = last
         .unwrap_or_default()
         .chars()
-        .map(|c| if c.is_control() || "<>:\"/\\|?*".contains(c) { '_' } else { c })
+        .map(|c| {
+            if c.is_control() || "<>:\"/\\|?*".contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
         .collect();
     // Windows also dislikes trailing dots and spaces.
     let name = name.trim_end_matches(['.', ' ']);
 
-    if name.is_empty() { "download".into() } else { name.into() }
+    if name.is_empty() {
+        "download".into()
+    } else {
+        name.into()
+    }
 }
 
 pub fn app_folder() -> io::Result<PathBuf> {

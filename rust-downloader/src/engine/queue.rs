@@ -1,7 +1,7 @@
 use super::downloader::download_file;
 use super::manager::{DownloadControl, DownloadStatus, Progress, SharedDownloadManager};
-use crate::storage::database::SharedDatabase;
 use crate::config::Config;
+use crate::storage::database::SharedDatabase;
 use std::time::Duration;
 
 use super::events::{Event, Events};
@@ -34,10 +34,10 @@ pub async fn process_downloads(
     let producer_db = db.clone();
 
     let client = reqwest::Client::builder()
-    .connect_timeout(Duration::from_secs(config.connect_timeout_secs))
-    .read_timeout(Duration::from_secs(config.read_timeout_secs))
-    .build()
-    .expect("failed to set up the HTTP client");
+        .connect_timeout(Duration::from_secs(config.connect_timeout_secs))
+        .read_timeout(Duration::from_secs(config.read_timeout_secs))
+        .build()
+        .expect("failed to set up the HTTP client");
 
     let mut handles = Vec::new();
 

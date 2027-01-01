@@ -1,5 +1,5 @@
-use std::path::{Path, PathBuf};
 use std::fs::OpenOptions;
+use std::path::{Path, PathBuf};
 
 pub fn parse_download_url(input: &str) -> Result<reqwest::Url, String> {
     let url = reqwest::Url::parse(input).map_err(|error| format!("Invalid URL: {error}"))?;
@@ -68,8 +68,6 @@ pub fn stable_hash(text: &str) -> u64 {
     }
     hash
 }
-
-
 
 #[cfg(test)]
 mod tests {

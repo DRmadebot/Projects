@@ -1,6 +1,6 @@
 use rusqlite::Connection;
-use std::sync::{Arc, Mutex};
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 pub type SharedDatabase = Arc<Mutex<Connection>>;
 

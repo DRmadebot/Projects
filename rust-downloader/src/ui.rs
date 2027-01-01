@@ -1,8 +1,8 @@
+use console::{style as paint, truncate_str};
 use indicatif::{MultiProgress, ProgressBar, ProgressStyle};
 use rust_downloader::engine::events::Event;
 use std::collections::HashMap;
 use std::time::Duration;
-use console::{style as paint, truncate_str};
 
 const SPINNER: &str = "{spinner} {prefix} Downloaded: {bytes} | Speed: {bytes_per_sec} {msg}";
 const BAR: &str =
@@ -24,7 +24,7 @@ fn style(template: &str) -> ProgressStyle {
 impl Ui {
     pub fn handle(&mut self, event: Event) {
         match event {
-            Event::Started { id,name} => {
+            Event::Started { id, name } => {
                 let bar = self
                     .multi
                     .insert_before(&self.prompt, ProgressBar::new_spinner());
@@ -89,9 +89,9 @@ impl Ui {
             multi,
             bars: HashMap::new(),
             prompt,
-            completed:0,
-            failed:0,
-            cancelled:0,
+            completed: 0,
+            failed: 0,
+            cancelled: 0,
         }
     }
 

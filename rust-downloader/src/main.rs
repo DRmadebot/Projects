@@ -1,16 +1,16 @@
 use clap::{Parser, Subcommand};
-use rust_downloader::engine::manager::{DownloadManager, SharedDownloadManager, DownloadStatus};
+use rust_downloader::engine::manager::{DownloadManager, DownloadStatus, SharedDownloadManager};
 use rust_downloader::engine::queue::Request;
-use rust_downloader::{engine, storage, utils,paths};
+use rust_downloader::{engine, paths, storage, utils};
 use std::process::ExitCode;
 use std::sync::Arc;
 use tokio::sync::{Mutex, mpsc};
-mod ui;
 mod history;
-use history::history_text;
+mod ui;
 use console::{Key, Term};
-use std::io::IsTerminal;
+use history::history_text;
 use rust_downloader::config::{self, Config};
+use std::io::IsTerminal;
 mod banner;
 
 #[derive(Parser)]
@@ -43,9 +43,7 @@ async fn main() -> ExitCode {
 
     match run(cli.command).await {
         Ok(0) => ExitCode::SUCCESS,
-        Ok(_) => {
-            ExitCode::FAILURE
-        }
+        Ok(_) => ExitCode::FAILURE,
         Err(error) => {
             eprintln!("error: {error}");
             if interactive && std::io::stdin().is_terminal() {
@@ -59,8 +57,7 @@ async fn main() -> ExitCode {
 
 /// Returns how many downloads failed.
 async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Error>> {
-
-    let config = config::load()?; 
+    let config = config::load()?;
 
     let db = storage::database::initialize_database(&paths::database_path()?)?;
 
@@ -87,7 +84,7 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
             while let Some(url) = args.next() {
                 // Take the next argument as the file, unless it's another URL.
                 let dest = args.next_if(|next| !is_url(next));
-                let request = new_request(url, dest.map(String::as_str),&config)?;
+                let request = new_request(url, dest.map(String::as_str), &config)?;
                 if requests.iter().any(|r| r.dest == request.dest) {
                     return Err(format!("{} is used twice", request.dest.display()).into());
                 }
@@ -120,7 +117,7 @@ async fn run(command: Option<Command>) -> Result<usize, Box<dyn std::error::Erro
         manager.clone(),
         db.clone(),
         event_tx,
-        config.clone(),    
+        config.clone(),
     ));
 
     let failed = loop {
@@ -160,7 +157,11 @@ fn is_url(text: &str) -> bool {
     text.starts_with("http://") || text.starts_with("https://")
 }
 
-fn new_request(url: &str, dest: Option<&str>,config: &Config,) -> Result<Request, Box<dyn std::error::Error>> {
+fn new_request(
+    url: &str,
+    dest: Option<&str>,
+    config: &Config,
+) -> Result<Request, Box<dyn std::error::Error>> {
     let parsed = utils::parse_download_url(url)?;
     Ok(Request {
         id: None,
@@ -208,7 +209,7 @@ async fn handle_command(
             Some((url, dest)) => (url, Some(dest.trim().trim_matches('"'))),
             None => (args.trim(), None),
         };
-        match new_request(url, dest,&config) {
+        match new_request(url, dest, &config) {
             Ok(request) => {
                 if job_tx.send(request).is_err() {
                     ui.print("The download queue has stopped".into());

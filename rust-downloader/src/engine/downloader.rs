@@ -1,6 +1,7 @@
 use super::events::{Event, Events};
 use super::manager::{DownloadControl, DownloadStatus, Progress};
 use crate::utils::finalize_download;
+use crate::utils::stable_hash;
 use futures_util::StreamExt;
 use reqwest::Client;
 use reqwest::header::{ETAG, IF_RANGE, LAST_MODIFIED, RANGE};
@@ -8,7 +9,6 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::Path;
 use tokio::sync::watch;
-use crate::utils::stable_hash;
 
 pub async fn download_file(
     client: &Client,
@@ -48,7 +48,7 @@ pub async fn download_file(
             total,
         });
     };
-    
+
     let name = dest
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -73,6 +73,7 @@ pub async fn download_file(
 
         if control == DownloadControl::Cancelled {
             let _ = std::fs::remove_file(&partial_path);
+            let _ = std::fs::remove_file(&validator_path);
 
             status_tx.send_replace(DownloadStatus::Cancelled);
             let _ = events.send(Event::Cancelled { id });
