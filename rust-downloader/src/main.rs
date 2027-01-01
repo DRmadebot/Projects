@@ -209,7 +209,7 @@ async fn handle_command(
             Some((url, dest)) => (url, Some(dest.trim().trim_matches('"'))),
             None => (args.trim(), None),
         };
-        match new_request(url, dest, &config) {
+        match new_request(url, dest, config) {
             Ok(request) => {
                 if job_tx.send(request).is_err() {
                     ui.print("The download queue has stopped".into());

@@ -10,6 +10,7 @@ use std::io::Write;
 use std::path::Path;
 use tokio::sync::watch;
 
+#[allow(clippy::too_many_arguments)]
 pub async fn download_file(
     client: &Client,
     url: &str,

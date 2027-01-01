@@ -21,3 +21,6 @@ toml = "0.8"
 name = "bytedown"
 path = "src/main.rs"
 
+[lints.clippy]
+needless_return = "allow"
+

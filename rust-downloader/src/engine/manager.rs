@@ -63,8 +63,6 @@ impl DownloadManager {
         watch::Receiver<DownloadControl>,
         watch::Sender<DownloadStatus>,
     ) {
-        let id = id;
-
         let (control_tx, control_rx) = watch::channel(DownloadControl::Running);
         let (status_tx, status_rx) = watch::channel(DownloadStatus::Queued);
         let task = DownloadTask {
@@ -133,5 +131,11 @@ impl DownloadManager {
             .values()
             .filter(|task| *task.status_rx.borrow() == DownloadStatus::Failed)
             .count()
+    }
+}
+
+impl Default for DownloadManager {
+    fn default() -> Self {
+        return Self::new();
     }
 }
